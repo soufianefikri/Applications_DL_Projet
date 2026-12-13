@@ -1,7 +1,9 @@
 donnees/
 cache/
 sorties/
+!/projet/sorties/
 modeles/*
+projet/modeles/
 !modeles/tp2_*.pt
 !modeles/tp4_*.pt
 __pycache__/

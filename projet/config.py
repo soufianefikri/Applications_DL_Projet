@@ -1,0 +1,132 @@
+"""
+Configuration unique du projet Usine 4.0.
+
+Tous les choix fixés du pipeline sont ici : chemins, graine, découpages, hyperparamètres retenus et hypothèses
+de coût. 
+
+Un réglage qui change un résultat ne doit pas être écrit en dur ailleurs dans le code.
+Les valeurs marquées « À FIXER » restent à décider (sur la validation)
+"""
+
+import sys
+from pathlib import Path
+
+########################################
+# Chemins
+########################################
+
+PROJET = Path(__file__).resolve().parent  # dossier projet/
+RACINE = PROJET.parent # racine du dépôt
+
+# Les fonctions du cours (outils/tp_utils.py) restent utilisables dans le projet.
+sys.path.insert(0, str(RACINE / "outils"))
+import tp_utils as tp
+
+MODELES = PROJET / "modeles" # poids des modèles retenus
+CACHE = PROJET / "cache" # résultats des calculs longs (embeddings, descripteurs...)
+SORTIES = PROJET / "sorties" # métriques, tableaux, figures, cas d'échec
+
+for _dossier in (MODELES, CACHE, SORTIES):
+    _dossier.mkdir(exist_ok=True)
+
+NEU = tp.DONNEES / "NEU"
+
+########################################
+# Reproductibilité
+########################################
+
+GRAINE = 0  # passée à tp.fixer_graine() avant chaque training
+
+################################################################################
+# NEU-DET (inspection et défauts rares)
+################################################################################
+
+
+
+# Découpage unique de NEU
+# A passer à tp.charger_neu (classif) / tp.decoupage_neu (pour YOLO)
+# à paramètres égaux, les 3 donnent les mêmes images de validation et de test
+NEU_N_VAL_PAR_CLASSE = 30
+NEU_N_TEST_PAR_CLASSE = 100
+NEU_N_TRAIN_PAR_CLASSE = 60
+
+################################################################################
+# Partie 1 : inspection des tôles (classification + localisation)
+################################################################################
+
+INSPECTION = {
+    # Dataset
+    "taille_image": 200,
+    "augmentation_train": True,
+
+    ### CLASSIF ###
+
+    # params baseline retenus sur la validation, A FIXER
+    "baseline_classif_taille": 128, # prétraitement : redimension image
+    "baseline_classif_ppc": 32, # pixels par cellule
+    "svm_C": 10,
+    "svm_gamma": "scale",
+
+    # classification
+    "classifieur_k": 7,
+
+    #### LOCALISATION
+
+    # Seuil d'IoU fixe : critère à dépasser pour décider qu'une boîte prédite est comptée comme vrai positive
+    # Hypothèse : Un opérateur inspecte le défaut détecté −> il peut le retrouver aisément si la boîte
+    # est décalée, du moment que la zone est indiquée avec une erreur d'une demi-taille acceptable
+    # de plus sur NEU : les boîtes annotées ne sont déjà pas précises, un IoU exigeant n'aurait pas de sens
+    "seuil_iou": 0.3,
+
+    # baseline
+    "flou_gaussien": 27,
+    "aire_minimale": 210,
+    "seuil_k_baseline": 1.7, # seuil sur l'intensité d'écart faisant office de seuil de confiance pour la baseline
+
+    # fine-tuning YOLO
+    "yolo_base": "yolov8n.pt", # poids pré-entraînés (COCO) de départ, dans modeles/ à la racine du dépôt
+    "yolo_epoques": 20, # nombre d'époques de fine-tuning
+    "yolo_taille": 416,  # résolution d'entrée de YOLO (les images NEU font 200x200)
+    "yolo_batch": 16,
+    "yolo_conf_min": 0.01, # seuil de confiance très bas pour garder toutes les boîtes (seuil retenu choisi sur la validation)
+}
+
+########################################
+# Partie 2 : défauts rares
+########################################
+
+RARES = {
+    "classe_rare": 0, # indice de la classe qui sera le défaut rare (0 = crazing)
+    "effectif_rare": 15, # effectif TRAIN de la classe rare
+    "k": 5, # nombre de cas similaires montrés au technicien
+}
+
+##########################################
+# Partie 3 : maintenance des pompes (SKAB)
+##########################################
+
+POMPES = {
+    "taille_fenetre": 32, # secondes par fenêtre
+    "pas": 4, # décalage entre deux fenêtres
+    "epoques_ae": 30, # epochs d'entraînement de l'autoencodeur
+
+    # À FIXER : quelles expériences servent à l'entraînement, à la validation (seuil) et au test,
+    # découpées par expérience ou dans le temps, jamais au hasard.
+}
+
+################################################################################
+# Hypothèses de coût (dont dépendent les seuils)
+################################################################################
+
+COUTS = {
+    # Inspection des tôles
+    "defaut_tole_manque": 100, # tôle défectueuse livrée/validée à tort
+    "fausse_alerte_tole": 10, # tôle saine écartée ou revérifiée
+
+    # Défauts rares
+    "defaut_rare_mal_identifie": None, # A FIXER
+
+    # Pompes (valeurs explorées dans la brique 3)
+    "panne_pompe_manquee": 10_000, # anomalie manquée sur la pombe (panne)
+    "fausse_alerte_pompe": 200, # déplacement d'un technicien
+}
