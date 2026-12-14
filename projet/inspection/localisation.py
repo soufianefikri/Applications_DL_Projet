@@ -5,7 +5,7 @@ baseline par écart au fond local, et fonctions de comptage agrégé.
 """
 import shutil
 import time
-
+import itertools as it
 import numpy as np
 import cv2
 
@@ -19,6 +19,17 @@ import tp_utils as tp
 
 PARAMS = config.INSPECTION # tous les hyperparamètres du modèle de DL, choix, etc
 
+# Grille de réglage de la baseline : valeurs à tester sur la validation
+# pour retenir la meilleure configuration de la baseline
+GRILLE_BASELINE_LOC = {
+    "flou_gaussien" : [9, 15, 27, 41], # écart-type du flou gaussien qui estime le fond local (px)
+    "k": [1.0, 1.5, 2.0, 2.5, 3.0, 3.5], # seuil sur l'écart au fond : moyenne + k écarts-types
+    "aire_min" : [50, 80, 100, 130, 150, 180, 200] # aire minimale d'une composante pour devenir une boîte (px)
+}
+
+##########################################################
+# Préparation du dataset pour YOLO
+##########################################################
 
 def tag_decoupage() -> str:
     """
@@ -183,51 +194,78 @@ def evaluer_detections(predictions, verites):
 # Baseline classique de localisation
 ##########################################################
 
-def baseline_fond_local(images, sigma: int, k: float, aire: int):
+def ecarts_fond_local(images, sigma: int):
+    """Pour chaque image: écart absolu entre l'image en greyscale et son fond local (flou gaussien sigma)."""
+    ecarts = []
+    for chemin in images:
+        gris = cv2.cvtColor(tp.lire_image_rgb(chemin), cv2.COLOR_RGB2GRAY).astype(np.float32)
+        ecarts.append(np.abs(gris - cv2.GaussianBlur(gris, (0, 0), sigma)))
+    return ecarts
+
+def boites_fond_local(ecart, k: float, aire_min: int):
+    """Seuil à moyenne + k écarts-types. Une boite (score 1.0) par composante >= aire_min (px)."""
+    masque = cv2.morphologyEx((ecart > ecart.mean() + k * ecart.std()).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    return [(b, 1.0) for b in boites_depuis_masque(masque, aire_min)]
+
+def baseline_fond_local(images, sigma: int, k: float, aire_min: int):
     """
     Écart au fond local (flou gaussien d'écart-type sigma), seuil à moyenne + k écarts-types,
     fermeture morphologique, une boîte par composante connexe d'au moins aire pixels.
     Renvoie la liste des boîtes de défauts trouvés pour chaque image (liste de listes).
     """
-    sorties = []
-    for chemin in images:
-        gris = cv2.cvtColor(tp.lire_image_rgb(chemin), cv2.COLOR_RGB2GRAY).astype(np.float32)
-        ecart = np.abs(gris - cv2.GaussianBlur(gris, (0, 0), sigma))
-        masque = cv2.morphologyEx((ecart > ecart.mean() + k * ecart.std()).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
-        sorties.append([(b, 1.0) for b in boites_depuis_masque(masque, aire)])
-    return sorties
+    return [boites_fond_local(ecart, k, aire_min) for ecart in ecarts_fond_local(images, sigma)]
 
-def regler_ou_charger_baseline_localisation(images_val):
+def regler_ou_charger_baseline_localisation(images_val, regler: bool = False,
+                                            cout_fausse_alerte: float = config.COUTS["fausse_alerte_tole"],
+                                            cout_manque: float = config.COUTS["defaut_tole_manque"]
+                                            ) -> dict:
     """
-    Recharge la référence réglée sans deep learning (fond local) si elle existe, 
-    sinon recherche sur la validation différentes configurations.
+    Règle la référence réglée sans deep learning (fond local) 
+    avec plusieurs configurations et retiens la meilleure sur la validation (regler=True), 
+    ou charge la configuration fixée dans config. 
     """
-    # TODO : tester plusieurs config sigma/k/aire et retenir la meilleure
 
-    boites_val = baseline_fond_local(images_val,
-                                    sigma=PARAMS["flou_gaussien"],
-                                    k=PARAMS["seuil_k_baseline"],
-                                    aire=PARAMS["aire_minimale"])
+    if regler:
+        # toutes les combinaisons possibles de configurations pour la baseline et SVM
+        grille = GRILLE_BASELINE_LOC
+    else:
+        # configuration fixée (listes à un élément unique, juste pour ne pas dupliquer le code dans la boucle)
+        grille = {"flou_gaussien": [PARAMS["flou_gaussien"]], 
+                           "k": [PARAMS["seuil_k_baseline"]], 
+                           "aire_min": [PARAMS["aire_minimale"]]}
 
-    resultats_detections = compter(images_val, boites_val)
+    # vraies boites lues 1 seule fois (lire_annotations ouvre l'image à chaque appel)
+    boites_verites = [list(tp.lire_annotations(chemin)[0]) for chemin in images_val]
 
-    # meilleur réglage (pour l'instant fixé sur PARAMS mais à changer comme dans classif.py)
-    reglage = {"flou_gaussien": PARAMS["flou_gaussien"], 
-               "k": PARAMS["seuil_k_baseline"],
-               "aire_min": PARAMS["aire_minimale"]
-              }
+    lignes = []
+    meilleur = None
 
-    meilleur = {"reglage": reglage, 
-                "boites": boites_val,
-                "f1": f1(resultats_detections),
-                "precision": precision(resultats_detections),
-                "rappel": rappel(resultats_detections)
-               }
+    # Tester chaque configuration de flou gaussien, k, aire_min pour retenir la meilleure sur la validation
+    for sigma in grille["flou_gaussien"]:
+        ecarts = ecarts_fond_local(images_val, sigma)
+        meilleur_sigma = None
 
-    print(f"Référence retenue : {meilleur['reglage']} -> F1 = {meilleur['f1']:.3f}" 
-          f" | précision : {meilleur['precision']:.3f} | rappel : {meilleur['rappel']:.3f}"
-    )
-    return meilleur
+        for k, aire in it.product(grille["k"], grille["aire_min"]):
+            boites = [boites_fond_local(ecart, k, aire) for ecart in ecarts]
+            resume = resume_resultats(comptage_cout_total(boites, boites_verites, cout_manque, cout_fausse_alerte)) # score sur la validation en coût
+            reglage = {"flou_gaussien": sigma, "k": k, "aire_min" : aire}
+            lignes.append({**reglage, **resume})
+
+            if meilleur is None or resume["cout"] < meilleur["cout"]:
+                meilleur = {"reglage": reglage, "boites": boites, **resume}
+
+            if meilleur_sigma is None or resume["cout"] < meilleur_sigma["cout"]:
+                meilleur_sigma = {"k": k, "aire_min" : aire, **resume}
+        
+        print(f"  sigma {sigma} : meilleur coût validation {meilleur_sigma["cout"]}€ "
+              f"(k = {meilleur_sigma["k"]}, aire_min = {meilleur_sigma["aire_min"]} px, "
+              f"rappel {meilleur_sigma['rappel']:.3f}, precision {meilleur_sigma["precision"]:.3f})"
+            )
+
+    print(f"{len(lignes)} configurations testées.")
+    print(f"Référence retenue : {meilleur['reglage']} -> coût validation = {meilleur['cout']:.3f} | "
+          f"F1 {meilleur["f1"]:.3f} | precision {meilleur["precision"]:.3f} | rappel {meilleur["rappel"]:.3f}")
+    return {**meilleur, "grille": lignes}
 
 ##########################################################
 # Comptage agrégé et métriques
@@ -311,13 +349,34 @@ def entrainer_yolo(config_yolo):
                  verbose=False)
     print(f"Fine-tuning terminé en {(time.perf_counter() - debut) / 60:.1f} min")
 
-    # best.pt copié dans modeles/
-    meilleur = modele.trainer.save_dir / "weights" / "best.pt"
+    meilleur = modele.trainer.save_dir / "weights" / "best.pt" # best.pt copié dans modeles/
     poids = chemin_poids_yolo()
     shutil.copy(meilleur, poids)
     print(f"Poids enregistrés : {poids}")
+    sauver_historique_yolo(modele.trainer.save_dir / "weights" / "last.pt") # pour restituer la courbe d'entraînement complète
     return YOLO(str(poids))
 
+def chemin_historique_yolo():
+    """Chemin de l'historique d'entraînement enregistré à côté des poids dans `modeles/`"""
+    return config.MODELES / f"inspection_{tag_yolo()}_historique.csv"
+
+def sauver_historique_yolo(last_pt):
+    """
+    Enregistre l'historique complet de l'entraînement (pertes et mAP par époque) 
+    en .csv dans `modeles/`, lu dans last.pt.
+    La courbe d'entraînement dans la génération des sorties pourra se faire sans le cache d'ultralytics, 
+    directement en lisant ce fichier.
+    """
+    import torch
+    import csv
+    historique = torch.load(last_pt, map_location="cpu", weights_only=False)["train_results"]
+    historique = {cle.strip(): valeurs for cle, valeurs in historique.items()}
+    chemin = chemin_historique_yolo()
+    with open(chemin, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(historique.keys())
+        writer.writerows(zip(*historique.values())) # une ligne par époque
+    print(f"Historique d'entraînement enregistré : {chemin}")
 
 def entrainer_ou_charger_yolo(config_yolo, reentrainer: bool = False):
     """
@@ -356,6 +415,37 @@ def filtrer_confiance(predictions, seuil_confiance: float):
     """Ne garde pour chaque image que les boîtes dont le score >= seuil_confiance."""
     return [[(b, s) for b, s in boites_scores if s >= seuil_confiance] for boites_scores in predictions]
 
+def ap_yolo(modele, config_yolo, partie: str) -> dict:
+    """
+    Donne les AP par classe calculés par ultralytics sur la partie donnée du config.yaml ("val" ou "test").
+    Renvoie un dictionnaire donnant :
+    - la liste des AP ("par classe"), chaque élément = un dictionnaire avec "classe", AP@0.5 "ap_50" et AP@0.5:0.95 "ap50_95", 
+    - mAP@0.50 ("map50") et mAP@0.5:0.95 "map50_95"
+    """
+    # AP par type de défaut, sur la partie (val ou test) donnée, du config.yaml
+    r = modele.val(data=str(config_yolo),
+                   split=partie,
+                   imgsz=PARAMS["yolo_taille"],
+                   batch=PARAMS["yolo_batch"],
+                   workers=0,
+                   plots=False,
+                   verbose=False,
+                   project=str(config.CACHE / "yolo"),
+                   name=f"{tag_yolo()}_{partie}",
+                   exist_ok=True)
+    
+    par_classe = []
+    for k, c in enumerate(r.box.ap_class_index):
+        par_classe.append({"classe": tp.NEU_CLASSES[int(c)],
+                           "ap50": round(float(r.box.ap50[k]), 3),
+                           "ap50_95": round(float(r.box.ap[k]), 3)})
+        print(f"  {tp.NEU_CLASSES[int(c)]:<16} AP@0.5 = {r.box.ap50[k]:.3f} | AP@0.5:0.95 = {r.box.ap[k]:.3f}")
+
+    print(f"  {'toutes classes':<16} mAP@0.5 = {r.box.map50:.3f} | mAP@0.5:0.95 = {r.box.map:.3f}")
+    return {"par_classe": par_classe,
+            "map50": round(float(r.box.map50), 3),
+            "map50_95": round(float(r.box.map), 3)
+           }
 
 def resultats_validation_yolo(modele, config_yolo, images_val, seuils_confiance=None) -> dict:
     """
@@ -376,25 +466,8 @@ def resultats_validation_yolo(modele, config_yolo, images_val, seuils_confiance=
     - seuils_confiance: (optionnel) liste des seuils à tester pour filtrer les sorties 
                         brutes du modèle (on ne garde que les boîtes avec score > seuil)
     """
-    # AP par type de défaut, sur la partie val du config.yaml
-    r_val = modele.val(data=str(config_yolo),
-                       split="val",
-                       imgsz=PARAMS["yolo_taille"],
-                       batch=PARAMS["yolo_batch"],
-                       workers=0,
-                       plots=False,
-                       verbose=False,
-                       project=str(config.CACHE / "yolo"),
-                       name=f"{tag_yolo()}_val",
-                       exist_ok=True)
-
-    par_classe = []
-    for k, c in enumerate(r_val.box.ap_class_index):
-        par_classe.append({"classe": tp.NEU_CLASSES[int(c)],
-                           "ap50": round(float(r_val.box.ap50[k]), 3),
-                           "ap50_95": round(float(r_val.box.ap[k]), 3)})
-        print(f"  {tp.NEU_CLASSES[int(c)]:<16} AP@0.5 = {r_val.box.ap50[k]:.3f} | AP@0.5:0.95 = {r_val.box.ap[k]:.3f}")
-    print(f"  {'toutes classes':<16} mAP@0.5 = {r_val.box.map50:.3f} | mAP@0.5:0.95 = {r_val.box.map:.3f}")
+    # AP par classe sur val du config.yml
+    ap = ap_yolo(modele, config_yolo, "val")
 
     # comptage des boîtes (même règle que la baseline) pour plusieurs seuils de confiance
     if seuils_confiance is None:
@@ -415,11 +488,7 @@ def resultats_validation_yolo(modele, config_yolo, images_val, seuils_confiance=
         print(f"    confiance {ligne['seuil_confiance']:.2f} : précision {ligne['precision']:.3f} | "
               f"rappel {ligne['rappel']:.3f} | F1 {ligne['f1']:.3f} ({ligne['fp']} fausses alertes, {ligne['fn']} défauts manqués)")
 
-    return {"par_classe": par_classe,
-            "map50": round(float(r_val.box.map50), 3),
-            "map50_95": round(float(r_val.box.map), 3),
-            "courbe": courbe,
-            "predictions_val": predictions_val}
+    return {**ap, "courbe": courbe, "predictions_val": predictions_val}
 
 ##########################################################
 # Seuil de décision issu des coûts (sur la validation)
@@ -536,18 +605,21 @@ def evaluer_localisation(images_test,
                          modele_yolo, 
                          seuil_confiance: float,
                          cout_fausse_alerte: float = config.COUTS["fausse_alerte_tole"],
-                         cout_manque: float = config.COUTS["defaut_tole_manque"]
-                        ) -> dict:
+                         cout_manque: float = config.COUTS["defaut_tole_manque"],
+                         config_yolo=None) -> dict:
     """
     Evaluation finale sur le test effectué une fois que tous les choix sont figés sur la validation.
     
     Paramètres principaux :
     - 'reglage_baseline' : le réglage retenu par `regler_ou_charger_baseline_localisation()` (clé "reglage")
     - 'modele_yolo' et 'seuil_confiance' : le modèle chargé et le seuil de décision retenu par `choisir_seuil()`
+    - 'config_yolo' : si donné -> ajoute les mAP d'ultralytics de YOLO sur le test
 
-    Renvoie (resultats, predictions) sur les images de test :
-    - resultats : métriques sur le test (précision, rappel, F1, FP/FN/tôles défectueuses manquées, coût total du système)
-    - prediction : boîtes prédites pour chaque image de test (pour l'analyse des échecs)
+    Renvoie un dictionnaire avec :
+    - 'baseline', 'yolo' : résumés du comptage (resume_resultats)
+    - 'ap_test' : mAP d'ultralytics sur le test (None sans config_yolo)
+    - 'prediction', 'verites' : boîtes prédites pour chaque image de test et vraies boîtes (pour l'analyse des échecs)
+    - 'cout_manque', 'cout_fausse_alerte' : les coûts utilisés
     """
 
     # vraies boîtes lues une seule fois (lire_annotations ouvre l'image à chaque appel)
@@ -557,31 +629,22 @@ def evaluer_localisation(images_test,
     predictions_baseline = baseline_fond_local(images_test,
                                                sigma=reglage_baseline["flou_gaussien"],
                                                k=reglage_baseline["k"],
-                                               aire=reglage_baseline["aire_min"]
-                                              )
+                                               aire_min=reglage_baseline["aire_min"])
 
     # YOLO filtré au seuil de confiance retenu sur la validation
     predictions_yolo = filtrer_confiance(predire_yolo(modele_yolo, images_test), seuil_confiance)
 
+    ap_test = None
+    if config_yolo is not None:
+        print("AP de YOLO sur le test :")
+        ap_test = ap_yolo(modele_yolo, config_yolo, "test")
+
     # même comptage et mêmes coûts pour les deux méthodes
-    resultats = {"baseline": resume_resultats(comptage_cout_total(predictions_baseline, 
-                                                                  verites, 
-                                                                  cout_manque, 
-                                                                  cout_fausse_alerte)),
-
-                 "yolo": resume_resultats(comptage_cout_total(predictions_yolo,
-                                                              verites,
-                                                              cout_manque,
-                                                              cout_fausse_alerte))
-                }
-    
-    # Tableau comparatif
-    print(f"Test : ({len(images_test)} images, IoU >= {PARAMS['seuil_iou']})\n")
-    print(f"  {'méthode':<10} {'précision':>9} {'rappel':>7} {'F1':>6} {'fausses alertes':>16} {'défauts manqués':>16} {'tôles défectueuses manquées':>27} {'coût (€)':>10}")
-    for nom in ("baseline", "yolo"):
-        r = resultats[nom]
-        print(f"  {nom:<10} {r['precision']:>9.3f} {r['rappel']:>7.3f} {r['f1']:>6.3f} "
-              f"{r['fp']:>16} {r['fn']:>16} {r['toles_manquees']:>27} {r['cout']:>10.0f}")
-
-    return resultats, {"baseline": predictions_baseline, "yolo": predictions_yolo}
-    
+    return {"baseline": resume_resultats(comptage_cout_total(predictions_baseline, verites, cout_manque, cout_fausse_alerte)),
+            "yolo": resume_resultats(comptage_cout_total(predictions_yolo, verites, cout_manque, cout_fausse_alerte)),
+            "ap_test": ap_test,
+            "predictions" : {"baseline" : predictions_baseline, "yolo" : predictions_yolo},
+            "verites" : verites,
+            "cout_manque" : cout_manque,
+            "cout_fausse_alerte" : cout_fausse_alerte
+           }

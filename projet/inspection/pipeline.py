@@ -1,15 +1,26 @@
 """
 Partie 1 : classification des tôles et localisation des défauts.
 
-Ce fichier orchestre la pipeline. Les fonctions utilitaires sont réparties dans :
-- classification.py : descripteurs, baseline SVM, modèle DL, évaluation (classification NEU)
-- localisation.py  : préparation YOLO, métriques de détection, baseline de localisation
+Ce fichier orchestre la pipeline. Les fonctions des sous étapes sont réparties dans :
+- `classification.py` : descripteurs, baseline SVM, modèle DL, évaluation (classification NEU)
+- `localisation.py` : préparation YOLO, métriques de détection, baseline de localisation
+- `sorties.py` : écriture des tableaux CSV & figures (tout est dans `/projet/sorties/inspection`)
+
+Usage depuis `/projet` :
+
+uv run python -m inspection.pipeline                    # pipeline complet, pareil que run.py --parties inspection
+uv run python -m inspection.pipeline --reentrainer      # pipeline complet en refaisant le fine-tuning de YOLO 
+uv run python -m inspection.pipeline <mode>             # une étape individuelle (voir --help)
+
+Expose `executer()` comme point d'accès pour run.py pour exécuter la pipeline entière (localisation + classification).
 """
+
 import json
 
 import config # ajoute outils/ au chemin de recherche
 import tp_utils as tp
 
+from . import sorties
 from .classification import (
     regler_ou_charger_baseline_classif,
     charger_modele_tronque,
@@ -37,6 +48,7 @@ COUTS = config.COUTS
 ##########################################################
 # Préparation des données de train / val / test
 ##########################################################
+
 def preparer_split():
     """
     Charge les données et renvoie les données de train / val / test.
@@ -61,41 +73,12 @@ def preparer_datasets(images_train, y_train, images_val, y_val, images_test, y_t
     ds_test = tp.DatasetImages(images_test, y_test, tp.transformation(200))
     return ds_train, ds_val, ds_test
 
-
-##########################################################
-# Cas d'échecs et sauvegarde des résultats
-##########################################################
-
-def analyser_echecs(test, resultats):
-    """Enregistre les erreurs (figures, tableau) et leur coût dans SORTIES"""
-    pass
-
-
-def sauvegarder(resultats: dict):
-    """Ecrit les métriques (JSON) et le tableau comparatif (CSV) dans SORTIES"""
-    with open(SORTIES / "metriques.json", "w", encoding="utf-8") as f:
-        json.dump(resultats, f, indent=2, ensure_ascii=False)
-    pass
-
-
-##########################################################
-# Point d'entrée appelé par run.py
-##########################################################
-
-def executer_pipeline(reentrainer: bool = False):
-    # TODO
-    pass
-
-##########################################################
-# DEBUG
-##########################################################
-
-def preparer_classification():
+def preparer_classification(split=None):
     """
-    Prépare le jeu NEU-DET pour la classification.
+    Prépare le jeu NEU-DET pour la classification (split : sortie de preparer_split ou rechargé si absent)
     Renvoie les labels y_train, y_val, y_test et les datasets ds_train, ds_val, ds_test.
     """
-    images_train, y_train, images_val, y_val, images_test, y_test, _ = preparer_split()
+    images_train, y_train, images_val, y_val, images_test, y_test, _ = split or preparer_split()
     ds_train, ds_val, ds_test = preparer_datasets(images_train, y_train, images_val, y_val,
                                                 images_test, y_test)
     
@@ -103,39 +86,14 @@ def preparer_classification():
     return y_train, y_val, y_test, ds_train, ds_val, ds_test
 
 
-def executer_baseline(regler: bool = False) -> dict:
-    """Préparation des données + baseline de classification uniquement."""
-    y_train, y_val, _, ds_train, ds_val, _ = preparer_classification()
-    return regler_ou_charger_baseline_classif(ds_train, ds_val, y_train, y_val, regler=regler)
-
-
-def executer_modele() -> dict:
-    """Préparation + entraînement/chargement du modèle de DL pour la classification uniquement."""
-    y_train, y_val, _, ds_train, ds_val, _ = preparer_classification()
-    return charger_modele_tronque(ds_train, ds_val, y_train, y_val, k=7)
-
-def executer_test() -> dict:
-    """Enchaîne toute la classification jusqu'au test de la baseline + DL."""
-    y_train, y_val, y_test, ds_train, ds_val, ds_test = preparer_classification()
-
-    print("--------- Baseline ---------")
-    baseline = regler_ou_charger_baseline_classif(ds_train, ds_val, y_train, y_val)
-    print("--------- Modèle Deep Learning ---------")
-    modele_dl = charger_modele_tronque(ds_train, ds_val, y_train, y_val, k=7)
-    print("--------- Test ---------")
-    return evaluer_classification(ds_test, y_test, baseline, modele_dl)
-
-##########################################################
-# DEBUG : localisation
-##########################################################
-
-def preparer_localisation():
+def preparer_localisation(split=None):
     """
     Prépare le jeu YOLO (même découpage que la classification).
+    (split : sortie de preparer_split ou rechargé si absent)
     Renvoie (config_yolo, images_val_yolo, images_test_yolo).
     Ce sont les chemins des images DU JEU YOLO : lire_annotations y trouve les labels à côté.
     """
-    images_train, _, images_val, _, images_test, _, _ = preparer_split()
+    images_train, _, images_val, _, images_test, _, _ = split or preparer_split()
     config_yolo = preparer_yolo(images_train, images_val, images_test)
 
     images_train_yolo = tp.lister_images(config_yolo.parent, "train") # juste pour l'effectif, sinon on passe config_yolo pour le train
@@ -146,18 +104,97 @@ def preparer_localisation():
     return config_yolo, images_val_yolo, images_test_yolo
 
 
-def executer_baseline_localisation() -> dict:
+##########################################################
+# Pipelines complets : points d'entrée appelés par run.py
+##########################################################
+
+def pipeline_classification(split, regler_baseline: bool = False):
+    print("------------ CLASSIFICATION DU TYPE DE DEFAUT ------------")
+
+    print("----- 1. Préparation des données -----")
+    y_train, y_val, y_test, ds_train, ds_val, ds_test = preparer_classification(split)
+    print("----- 2. Baseline HOG+LBP+SVM -----")
+    baseline = regler_ou_charger_baseline_classif(ds_train, ds_val, y_train, y_val, regler=regler_baseline)
+    print(f"----- 2. Modèle DL : EfficientNet-b0 tronqué à features[:{PARAMS['classifieur_k']}] + régression logistique -----")
+    modele = charger_modele_tronque(ds_train, ds_val, y_train, y_val, k=PARAMS["classifieur_k"])
+    print(f"----- 3. Comparatif sur la validation -----")
+    sorties.tableau_validation(baseline, modele)
+    print(f"----- 4. Test -----")
+    evaluation = evaluer_classification(ds_test, y_test, baseline, modele)
+    sorties.sorties_test_classification(ds_test, y_test, baseline, modele, evaluation)
+
+def pipeline_localisation(split, reentrainer: bool = False, regler_baseline: bool = False):
+    print("------------ LOCALISATION DU DEFAUT SUR LA TÔLE ------------")
+
+    print("----- 1. Préparation du jeu YOLO -----")
+    config_yolo, images_val, images_test = preparer_localisation(split)
+    print("----- 2. Baseline fond local -----")
+    baseline = regler_ou_charger_baseline_localisation(images_val, regler=regler_baseline)
+
+    print(f"----- 3. Modèle DL : YOLO -----")
+    print("3.1 Fine-tuning ou rechargement des poids")
+    modele = entrainer_ou_charger_yolo(config_yolo, reentrainer=reentrainer)
+    print("3.2 YOLO sur la validation : AP et comptage selon les seuils de confiance")
+    resultats_val = resultats_validation_yolo(modele, config_yolo, images_val)
+    print("3.3 Choix du seuil de confiance par les coûts (validation)")
+    choix = choisir_seuil(images_val, resultats_val["predictions_val"])
+    print(f"----- 4. Comparatif sur la validation -----")
+    sorties.sauvegarder_validation_localisation(images_val, baseline, resultats_val, choix)
+    print(f"----- 4. Test -----")
+    evaluation = evaluer_localisation(images_test, baseline["reglage"], modele, 
+                                      choix["seuil_confiance"],
+                                      cout_fausse_alerte=choix["cout_fausse_alerte"],
+                                      cout_manque=choix["cout_manque"],
+                                      config_yolo=config_yolo
+                                    )
+    sorties.sorties_test_localisation(images_test, baseline["reglage"], choix["seuil_confiance"], evaluation)
+
+
+def executer(reentrainer: bool = False, regler_baseline: bool = False):
+    print("\n\n############### INSPECTION DES TÔLES (NEU-DET) #######################\n\n")
+    print(f"Nombre d'images par classe : {config.NEU_N_TRAIN_PAR_CLASSE} train / {config.NEU_N_VAL_PAR_CLASSE} val / {config.NEU_N_TEST_PAR_CLASSE} test, "
+          f"graine = {config.GRAINE}")
+    print(f"Hypothèses de coûts : tôle défectueuse manquée = {COUTS['defaut_tole_manque']}€, fausse alerte sur un défaut = {COUTS['fausse_alerte_tole']}€")
+
+    split = preparer_split() # chargé une fois pour les 2 parties
+    pipeline_classification(split, regler_baseline=regler_baseline)
+    pipeline_localisation(split, reentrainer=reentrainer, regler_baseline=regler_baseline)
+
+##########################################################
+# DEBUG : classification
+##########################################################
+
+def executer_baseline(regler: bool = False) -> dict:
+    """Préparation des données + baseline de classification uniquement."""
+    y_train, y_val, _, ds_train, ds_val, _ = preparer_classification()
+    return regler_ou_charger_baseline_classif(ds_train, ds_val, y_train, y_val, regler=regler)
+
+def executer_modele() -> dict:
+    """Préparation + entraînement/chargement du modèle de DL pour la classification uniquement."""
+    y_train, y_val, _, ds_train, ds_val, _ = preparer_classification()
+    return charger_modele_tronque(ds_train, ds_val, y_train, y_val, k=7)
+
+def executer_test(regler_baseline: bool = False) -> dict:
+    """Enchaîne toute la classification jusqu'au test de la baseline + DL."""
+    pipeline_classification(preparer_split(), regler_baseline=regler_baseline)
+
+##########################################################
+# DEBUG : localisation
+##########################################################
+
+def executer_baseline_localisation(regler: bool = False) -> dict:
     """Préparation données + réglage de la baseline de localisation sur la validation"""
     _, images_val_yolo, _ = preparer_localisation()
-    return regler_ou_charger_baseline_localisation(images_val_yolo)
-
+    return regler_ou_charger_baseline_localisation(images_val_yolo, regler=regler)
 
 def executer_yolo(reentrainer: bool = False) -> dict:
     """Préparation données + fine-tuning (ou rechargement) de YOLO + résultats sur la validation"""
     config_yolo, images_val_yolo, _ = preparer_localisation()
     modele = entrainer_ou_charger_yolo(config_yolo, reentrainer=reentrainer)
-    return resultats_validation_yolo(modele, config_yolo, images_val_yolo)
-
+    resultats_val = resultats_validation_yolo(modele, config_yolo, images_val_yolo)
+    sorties.ap_validation_csv(resultats_val)
+    sorties.courbes_entrainement_yolo()
+    return resultats_val
 
 def executer_seuil_yolo(cout_fausse_alerte: int = COUTS["fausse_alerte_tole"], 
                         cout_tole_defectueuse: int = COUTS["defaut_tole_manque"]) -> dict:
@@ -169,7 +206,13 @@ def executer_seuil_yolo(cout_fausse_alerte: int = COUTS["fausse_alerte_tole"],
     config_yolo, images_val_yolo, _ = preparer_localisation()
     modele = entrainer_ou_charger_yolo(config_yolo)
     predictions_val = predire_yolo(modele, images_val_yolo)
-    return choisir_seuil(images_val_yolo, predictions_val, cout_fausse_alerte, cout_tole_defectueuse)
+    choix = choisir_seuil(images_val_yolo, predictions_val, cout_fausse_alerte=cout_fausse_alerte, cout_manque=cout_tole_defectueuse)
+    sorties.figure_cout_seuil(choix)
+    return choix
+
+def executer_test_localisation(reentrainer: bool = False, regler_baseline: bool = False) -> dict:
+    """Toute la localisation jsuqu'au test, avec sorties."""
+    pipeline_localisation(preparer_split(), reentrainer=reentrainer, regler_baseline=regler_baseline)
 
 def parse_couts(valeur: str):
     """Parse l'argument --couts "50,100" en (cout_fausse_alerte, cout_tole_defectueuse)."""
@@ -177,54 +220,33 @@ def parse_couts(valeur: str):
         fausse_alerte, tole_defectueuse = valeur.split(",")
         return float(fausse_alerte), float(tole_defectueuse)
     except ValueError:
-        raise argparse.ArgumentTypeError(
-            f"--couts attend deux nombres séparés par une virgule, ex. --couts 50,100 (reçu : {valeur!r})"
-        )
-
-
-def executer_test_localisation(reentrainer: bool = False) -> dict:
-    """
-    Enchaîne toute la localisation jusqu'au test.
-    Réglage de la baseline et du seuil de YOLO sur la validation, puis une évaluation sur le test.
-    """
-    config_yolo, images_val_yolo, images_test_yolo = preparer_localisation()
-
-    print("--------- Baseline (validation) ---------")
-    baseline = regler_ou_charger_baseline_localisation(images_val_yolo)
-
-    print("--------- YOLO (validation) ---------")
-    modele = entrainer_ou_charger_yolo(config_yolo, reentrainer=reentrainer)
-    seuil = choisir_seuil(images_val_yolo, predire_yolo(modele, images_val_yolo)) # que les couts par défaut ici
-
-    print("--------- Test ---------")
-    resultats, _predictions = evaluer_localisation(images_test_yolo, 
-                                                   baseline["reglage"], 
-                                                   modele,
-                                                   seuil["seuil_confiance"])
-    
-    return resultats
+        raise argparse.ArgumentTypeError(f"--couts attend deux nombres séparés par une virgule, ex. --couts 50,100 (reçu : {valeur!r})")
 
 
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Test de la pipeline d'inspection des tôles (debug).")
-    sub = parser.add_subparsers(dest="mode", required=True)
+    parser = argparse.ArgumentParser(description="Pipeline d'inspection des tôles. Sans mode : pipeline complet.")
+    parser.add_argument("--reentrainer", action="store_true", help="Pipeline complet : refaire le fine-tuning de YOLO même si les poids existent déjà.")
+    parser.add_argument("--regler", action="store_true", help="Réglage de la baseline : recherche sur la grille au lieu de la version fixée dans config.")
+    sub = parser.add_subparsers(dest="mode", required=False, title="modes de debug (une étape individuelle)")
 
-    # uv run python -m inspection.pipeline baseline [--regler]
+    # uv run python -m inspection.pipeline cla-baseline [--regler]
     p_baseline = sub.add_parser("cla-baseline", help="Classification : Baseline seule (HOG+LBP+SVM).")
     p_baseline.add_argument("--regler", action="store_true", help="Recherche sur la grille au lieu de la version fixée dans config.")
 
-    # uv run python -m inspection.pipeline modele
+    # uv run python -m inspection.pipeline cla-modele
     p_modele = sub.add_parser("cla-modele", help="Classification :  Modèle DL seul.")
 
-    # uv run python -m inspection.pipeline test
-    p_modele = sub.add_parser("cla-test", help="Classification : Tests du modèle vs baseline.")
+    # uv run python -m inspection.pipeline cla-test [--regler]
+    p_modele = sub.add_parser("cla-test", help="Classification : Modèle vs baseline jusqu'au test.")
+    p_modele.add_argument("--regler", action="store_true", help="Réglage de la baseline : recherche sur la grille au lieu de la version fixée dans config.")
 
-    # uv run python -m inspection.pipeline loc-baseline
-    sub.add_parser("loc-baseline", help="Localisation : baseline (fond local) seule")
+    # uv run python -m inspection.pipeline loc-baseline [--regler]
+    p_loc_baseline = sub.add_parser("loc-baseline", help="Localisation : baseline (fond local) seule")
+    p_loc_baseline.add_argument("--regler", action="store_true", help="Recherche sur la grille au lieu de la version fixée dans config.")
 
-    # uv run python -m inspection.pipeline yolo [--reentrainer]
+    # uv run python -m inspection.pipeline loc-yolo [--reentrainer]
     p_yolo = sub.add_parser("loc-yolo", help="Localisation : fine-tuning ou rechargement de YOLO seul.")
     p_yolo.add_argument("--reentrainer", action="store_true", help="Refaire le fine-tuning même si les poids existent.")
 
@@ -236,21 +258,20 @@ if __name__ == "__main__":
     # uv run python -m inspection.pipeline loc-test [--reentrainer]
     p_loc_test = sub.add_parser("loc-test", help="Localisation : baseline vs YOLO sur le test.")
     p_loc_test.add_argument("--reentrainer", action="store_true", help="Refaire le fine-tuning même si les poids existent.")
-
-    # uv run python -m inspection.pipeline tout
-    #p_tout = sub.add_parser("tout", help="Pipeline complet.")
-    #p_tout.add_argument("--reentrainer", action="store_true")
+    p_loc_test.add_argument("--regler", action="store_true", help="Réglage de la baseline : recherche sur la grille au lieu de la version fixée dans config.")
 
     args = parser.parse_args()
 
-    if args.mode == "cla-baseline":
+    if args.mode is None:
+        executer(reentrainer=args.reentrainer, regler_baseline=args.regler)
+    elif args.mode == "cla-baseline":
         executer_baseline(regler=args.regler)
     elif args.mode == "cla-modele":
         executer_modele()
     elif args.mode == "cla-test":
-        executer_test()
+        executer_test(regler_baseline=args.regler)
     elif args.mode == "loc-baseline":
-        executer_baseline_localisation()
+        executer_baseline_localisation(regler=args.regler)
     elif args.mode == "loc-yolo":
         executer_yolo(reentrainer=args.reentrainer)
     elif args.mode == "loc-seuil":
@@ -259,7 +280,4 @@ if __name__ == "__main__":
         else:
             executer_seuil_yolo(cout_fausse_alerte=args.couts[0], cout_tole_defectueuse=args.couts[1])
     elif args.mode == "loc-test":
-        executer_test_localisation(reentrainer=args.reentrainer)
-    
-    #elif args.mode == "tout":
-        #executer_pipeline(reentrainer=args.reentrainer)
+        executer_test_localisation(reentrainer=args.reentrainer, regler_baseline=args.regler)

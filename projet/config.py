@@ -79,9 +79,9 @@ INSPECTION = {
     "seuil_iou": 0.3,
 
     # baseline
-    "flou_gaussien": 27,
-    "aire_minimale": 210,
-    "seuil_k_baseline": 1.7, # seuil sur l'intensité d'écart faisant office de seuil de confiance pour la baseline
+    "flou_gaussien": 41,
+    "aire_minimale": 200,
+    "seuil_k_baseline": 1.5, # seuil sur l'intensité d'écart faisant office de seuil de confiance pour la baseline
 
     # fine-tuning YOLO
     "yolo_base": "yolov8n.pt", # poids pré-entraînés (COCO) de départ, dans modeles/ à la racine du dépôt

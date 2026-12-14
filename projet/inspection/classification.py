@@ -3,9 +3,12 @@ Fonctions utilitaires pour la classification des tôles NEU :
 descripteurs classiques (HOG+LBP), baseline SVM, modèle de DL tronqué,
 évaluation sur le test.
 """
+import csv
 import time
 import itertools as it
+from pathlib import Path
 
+import matplotlib.pyplot as plt
 import numpy as np
 import torch.nn as nn
 from sklearn.linear_model import LogisticRegression
@@ -197,11 +200,9 @@ def charger_modele_tronque(ds_train, ds_val, y_train, y_val, k: int = PARAMS["cl
 # Test
 ##########################################################
 
-def evaluer_classification(ds_test, y_test, baseline : dict, modele : dict) -> dict:
-    """
-    Applique les méthodes figées au test et renvoie les scores d'accuracy
-    pour le modèle de référence et le modèle de deep learning.
-    """
+def predire_test_baseline(ds_test, y_test, baseline: dict):
+    """Descripteurs HOG+LBP + SVM sur le test. Renvoie (y_pred, accuracy, ms_par_img)."""
+    t = time.perf_counter()
 
     # Descripteurs du test et embeddings du test
     f_test = np.stack([hog_lbp(ds_test.image_brute(i),
@@ -209,15 +210,43 @@ def evaluer_classification(ds_test, y_test, baseline : dict, modele : dict) -> d
                                baseline["reglage"]["pixels_par_cellule"])
                         for i in range(len(ds_test))])
 
+    y_pred = baseline["modele"].predict(f_test)
+    ms_par_img = (time.perf_counter() - t) / len(ds_test) * 1000
+    acc = float(np.mean(y_pred == np.asarray(y_test))) # accuracy
+    return np.asarray(y_pred), f_test.shape[1], acc, ms_par_img
+
+def predire_test_dl(ds_test, y_test, modele: dict):
+    """
+    Embeddings du modèle + régression logistique, sur le test. 
+    Renvoie (y_pred, y_proba, accuracy, ms_par_img).
+    """
+    t = time.perf_counter()
+
+    # Embeddings du modèle sur le test
     embed_test = tp.extraire_embeddings(modele["modele"], ds_test)
 
-    # Score d'accuracy sur le test du modèle de DL et de la baseline
-    dl_acc = float(np.mean(modele["classifieur"].predict(embed_test) == np.asarray(y_test)))
-    baseline_acc = float(np.mean(baseline["modele"].predict(f_test) == np.asarray(y_test)))
+    y_pred = modele["classifieur"].predict(embed_test)
+    ms_par_img = (time.perf_counter() - t) / len(ds_test) * 1000
+    y_proba = modele["classifieur"].predict_proba(embed_test) # scores de confiance
+    acc = float(np.mean(y_pred == np.asarray(y_test))) # accuracy
+    return np.asarray(y_pred), y_proba, embed_test.shape[1], acc, ms_par_img
 
-    print(f"Test : {len(y_test)} images\n"
-          f"Modèle de DL sur le test : {dl_acc:.1%}\n Accuracy"
-          f"Baseline sur le test : {baseline_acc:.1%} Accuracy"
-         )
+def evaluer_classification(ds_test, y_test, baseline : dict, modele : dict) -> dict:
+    """
+    Applique les méthodes figées au test et renvoie un dictionnaire contenant un sous-dictionnaire 
+    pour chaque méthode ("baseline", "dl"), avec les clés :
+    - "y_pred" : prédictions du modèle en question
+    - "y_proba" (que pour "dl") : le score de confiance dans la prédiction
+    - "accuracy"
+    - "ms_par_image" : temps en milisecondes de traitement par image (extraction + prédiction)
+    pour le modèle de référence et le modèle de deep learning.
+    """
 
-    return baseline_acc, dl_acc
+    y_pred_baseline, dim_baseline, acc_baseline, ms_baseline = predire_test_baseline(ds_test, y_test, baseline)
+    y_pred_dl, y_proba_dl, dim_dl, acc_dl, ms_dl = predire_test_dl(ds_test, y_test, modele)
+
+    print(f"Modèle de DL sur le test : {acc_dl:.1%} accuracy\n"
+          f"Baseline sur le test : {acc_baseline:.1%} accuracy")
+
+    return {"baseline": {"y_pred" : y_pred_baseline, "dimension": dim_baseline, "accuracy" : acc_baseline, "ms_par_image" : ms_baseline},
+            "dl": {"y_pred" : y_pred_dl, "y_proba": y_proba_dl, "dimension": dim_dl, "accuracy" : acc_dl, "ms_par_image" : ms_dl}}

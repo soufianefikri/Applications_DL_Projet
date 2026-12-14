@@ -1,6 +1,6 @@
 # TO DO
 
-- Partie 1 : inspection (90%)
+- Partie 1 : inspection (100%)
 - Partie 2 : pompes
 - Partie 3 : défauts rares
 
@@ -16,14 +16,14 @@
 
 ## En cours
 
-### Partie 1 inspection
+### ~~Partie 1 inspection~~
 
 * ~~Classification : baseline réglable / chargement du modèle DL avec régression logistique sur couche k+1 / test~~
 
-* Classification : sorties (matrice de confusion, exemples de bons classements/mauvais, precision/recall par classe, tableau de comparaison des accuracy baseline vs modèle ?), métriques sur un csv
+* ~~Classification : sorties (matrice de confusion, exemples de bons classements/mauvais, precision/recall par classe, tableau de comparaison des accuracy baseline vs modèle), métriques sur un csv~~
 
-* ~~Localisation (YOLO) : charger NEU pour YOLO, baseline réglable, fine-tuning de YOLO, seuil de confiance, résultats~~ + différents réglagles de baseline
+* ~~Localisation (YOLO) : charger NEU pour YOLO, baseline réglable, fine-tuning de YOLO, seuil de confiance, résultats + différents réglagles de baseline~~
 
-* Localisation : sorties (courbes, exemples de bonnes/mauvaises détections/oublis), métriques sur un csv? ou du moins un tableau
+* ~~Localisation : sorties (courbes, exemples de bonnes/mauvaises détections/oublis), métriques sur un csv~~
 
-* Monter le pipeline complet : classif + loc tout in 1 go.
+* ~~Monter le pipeline complet : classif + loc tout in 1 go.~~
