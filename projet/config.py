@@ -96,7 +96,7 @@ INSPECTION = {
 ########################################
 
 RARES = {
-    "classe_rare": 0, # indice de la classe qui sera le défaut rare (0 = crazing)
+    "classe_rare": 1, # indice de la classe qui sera le défaut rare (1 = inclusion)
     "effectif_rare": 15, # effectif TRAIN de la classe rare
     "k": 5, # nombre de cas similaires montrés au technicien
 }
@@ -124,7 +124,9 @@ COUTS = {
     "fausse_alerte_tole": 10, # tôle saine écartée ou revérifiée
 
     # Défauts rares
-    "defaut_rare_mal_identifie": None, # A FIXER
+    "rare_mal_identifie" : 95, #inclusion prédite comme un autre type
+    "fausse_alerte_rare" :20, # autre type prédit comme inclusion
+    "confusion_courante":5, # confusion entre deux types courants
 
     # Pompes (valeurs explorées dans la brique 3)
     "panne_pompe_manquee": 10_000, # anomalie manquée sur la pombe (panne)
