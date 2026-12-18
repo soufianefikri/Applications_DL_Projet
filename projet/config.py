@@ -99,6 +99,7 @@ RARES = {
     "classe_rare": 1, # indice de la classe qui sera le défaut rare (1 = inclusion)
     "effectif_rare": 15, # effectif TRAIN de la classe rare
     "k": 5, # nombre de cas similaires montrés au technicien
+    "graines": [0, 1, 2, 3, 4],
 }
 
 ##########################################
