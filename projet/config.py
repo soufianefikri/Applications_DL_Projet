@@ -100,6 +100,9 @@ RARES = {
     "effectif_rare": 15, # effectif TRAIN de la classe rare
     "k": 5, # nombre de cas similaires montrés au technicien
     "graines": [0, 1, 2, 3, 4],
+    # Configuration figée à la phase 4 (validation) : ne plus modifier après la mesure sur le test
+    "solution_dl": {"ponderation": None, "seuil": 0.04},
+    "solution_baseline": {"ponderation": None, "bonus": 0.5},
 }
 
 ##########################################

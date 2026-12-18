@@ -1,26 +1,38 @@
 """
-Partie « défauts rares » : mesure de la perte quand la classe inclusion devient rare
-(phase 2), puis baseline réglée de nouveau sur l'entraînement réduit (phase 3).
+Partie « défauts rares » : la classe inclusion réduite à 15 images d'entraînement.
+
+Phase 2 : mesure de la perte, à réglages égaux, sur plusieurs tirages.
+Phase 3 : baseline réglée de nouveau sur l'entraînement réduit (référence sérieuse).
+Phase 4 : solutions (pondération des classes, seuil de décision tiré des coûts)
+          comparées entre elles et à la référence.
 
 Toutes les évaluations se font sur la validation : le test reste réservé
-à la comparaison finale.
+à la mesure finale, une seule fois.
 """
 import csv
 import json
 from pathlib import Path
 
 import numpy as np
+import torch.nn as nn
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_fscore_support
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 
 import config
 import tp_utils as tp
 from inspection.classification import (
     charger_modele_tronque,
+    decrire,
     predire_test_baseline,
     predire_test_dl,
     regler_ou_charger_baseline_classif,
+    retirer_tete,
 )
 from inspection.pipeline import preparer_datasets, preparer_split
+
 
 # Dossier de cache à côté de sorties/ : ne dépend pas du dossier d'où la commande est lancée
 DOSSIER_CACHE = Path(config.SORTIES).parent / "cache"
@@ -518,6 +530,352 @@ def ecrire_comparaison_baseline_reglee(dossier_sortie, donnees_cache, reglee):
 
 
 ##########################################################
+# Phase 4 : solutions comparées sur la validation
+##########################################################
+
+# Valeurs testées pour la règle de décision :
+# - seuil sur la probabilité d'inclusion pour le DL (la régression logistique donne des probabilités) ;
+# - bonus pour la baseline : le SVC n'a pas de probabilités, il fait voter 15 classifieurs
+#   « une classe contre une autre ». Le bonus déplace la frontière entre l'inclusion et chacune
+#   des autres classes, en faveur de l'inclusion.
+SEUILS_DL = np.round(np.arange(0.01, 0.51, 0.01), 2)
+BONUS_SVC = np.round(np.arange(0.0, 2.01, 0.05), 2)
+
+# Systèmes comparés : (méthode, entraînement, règle de décision).
+# Chaque solution s'applique aux deux méthodes, pour que la comparaison reste équitable.
+# L'ordre va du plus simple au plus complexe : il départage les égalités de coût.
+SYSTEMES = [
+    ("Baseline", "simple", None),
+    ("Baseline", "ponderee", None),
+    ("Baseline", "simple", "bonus"),
+    ("Baseline", "ponderee", "bonus"),
+    ("DL", "simple", None),
+    ("DL", "ponderee", None),
+    ("DL", "simple", "seuil"),
+    ("DL", "ponderee", "seuil"),
+]
+
+
+def construire_dl_tronque(k=config.INSPECTION["classifieur_k"]):
+    """Même réseau que charger_modele_tronque, sans le classifieur, pour récupérer les embeddings."""
+    modele = retirer_tete(tp.charger_modele("efficientnet_b0"))
+    return nn.Sequential(*modele.features[:k], nn.AdaptiveAvgPool2d(1), nn.Flatten())
+
+
+def calculer_representations(seed, ds_train_reduit, ds_val, reglage_baseline):
+    """Embeddings DL et descripteurs HOG + LBP d'un tirage (entraînement réduit et validation).
+
+    Même ordre que charger_modele_tronque (graine, modèle, entraînement, validation) :
+    on retrouve exactement les embeddings de la phase 2.
+    """
+    tp.fixer_graine(seed)
+    reseau = construire_dl_tronque()
+    e_train = tp.extraire_embeddings(reseau, ds_train_reduit)
+    e_val = tp.extraire_embeddings(reseau, ds_val)
+
+    f_train, f_val = decrire(ds_train_reduit, ds_val,
+                             reglage_baseline["taille"], reglage_baseline["pixels_par_cellule"])
+    return {"e_train": e_train, "e_val": e_val, "f_train": f_train, "f_val": f_val}
+
+
+def _cle_representations(reglage_baseline):
+    """Réglages dont dépendent les représentations : si l'un change, le cache est périmé."""
+    return np.array([
+        config.RARES["classe_rare"],
+        config.RARES["effectif_rare"],
+        config.INSPECTION["classifieur_k"],
+        reglage_baseline["taille"],
+        reglage_baseline["pixels_par_cellule"],
+    ])
+
+
+def charger_ou_calculer_representations(graines, split_ref, reglee, recalculer):
+    """Représentations de chaque tirage, mises en cache dans un fichier .npz par tirage.
+
+    C'est la seule étape longue de la phase 4 : les solutions ne changent que le classifieur
+    final, elles réutilisent toutes les mêmes embeddings et les mêmes descripteurs.
+    """
+    X_train, y_train, X_val, y_val, X_test, y_test, _ = split_ref
+    representations = {}
+
+    for seed in graines:
+        reglage = reglee["par_graine"][str(seed)]["reglage"]
+        cle = _cle_representations(reglage)
+        chemin = DOSSIER_CACHE / f"rares_representations_tirage{seed}.npz"
+
+        if chemin.exists() and not recalculer:
+            donnees = np.load(chemin)
+            if np.array_equal(donnees["cle"], cle):
+                representations[seed] = {k: donnees[k] for k in donnees.files}
+                continue
+            print(f"Représentations du tirage {seed} périmées, recalcul.")
+
+        print(f"\n--- Représentations du tirage {seed} ---")
+        X_rare, y_rare = reduire_classe(X_train, y_train, seed=seed)
+        ds_train_reduit, ds_val, _ = preparer_datasets(
+            X_rare, y_rare, X_val, y_val, X_test, y_test
+        )
+        rep = calculer_representations(seed, ds_train_reduit, ds_val, reglage)
+        rep["y_train"] = np.asarray(y_rare)
+        rep["cle"] = cle
+        np.savez(chemin, **rep)
+        representations[seed] = rep
+
+    print(f"Représentations des {len(graines)} tirages prêtes (cache : {DOSSIER_CACHE}).")
+    return representations
+
+
+def entrainer_dl(e_train, y_train, poids=None):
+    """Classifieur de la partie 1 (régression logistique sur les embeddings), pondéré ou non."""
+    clf = make_pipeline(StandardScaler(),
+                        LogisticRegression(max_iter=3000, C=1.0, class_weight=poids))
+    return clf.fit(e_train, y_train)
+
+
+def entrainer_baseline(f_train, y_train, reglage, poids=None):
+    """SVC avec les réglages retenus en phase 3 pour ce tirage, pondéré ou non."""
+    # decision_function_shape="ovo" ne change pas predict : il donne accès aux 15 duels un contre un,
+    # dont on refait le vote dans decider (le score "ovr" départage les égalités autrement que predict).
+    svm = make_pipeline(StandardScaler(),
+                        SVC(C=reglage["C"], gamma=reglage["gamma"], kernel="rbf", class_weight=poids,
+                            decision_function_shape="ovo"))
+    return svm.fit(f_train, y_train)
+
+
+def calculer_scores(representations, reglee):
+    """Scores de validation de chaque tirage, pour chaque méthode, pondérée ou non.
+
+    "balanced" donne à chaque classe un poids inversement proportionnel à son effectif :
+    une inclusion compte environ 4 fois plus (60 / 15) que les autres images.
+    """
+    nb_classes = len(tp.NEU_CLASSES)
+    scores = {}
+
+    for seed, r in representations.items():
+        reglage = reglee["par_graine"][str(seed)]["reglage"]
+        scores[seed] = {}
+        for entrainement, poids in (("simple", None), ("ponderee", "balanced")):
+            dl = entrainer_dl(r["e_train"], r["y_train"], poids)
+            svm = entrainer_baseline(r["f_train"], r["y_train"], reglage, poids)
+
+            # argmax sur les colonnes ne donne la bonne classe que si elles sont dans l'ordre 0..5
+            if list(dl.classes_) != list(range(nb_classes)) or list(svm.classes_) != list(range(nb_classes)):
+                raise RuntimeError("Les classes du classifieur ne sont pas dans l'ordre 0..5.")
+
+            scores[seed][("DL", entrainement)] = dl.predict_proba(r["e_val"])
+            scores[seed][("Baseline", entrainement)] = svm.decision_function(r["f_val"])
+
+    return scores
+
+
+def voter_svc(duels, bonus=0.0, classe_rare=config.RARES["classe_rare"]):
+    """Refait le vote du SVC à partir de ses 15 duels « une classe contre une autre ».
+
+    duels : decision_function en mode "ovo", une colonne par paire (i, j) avec i < j,
+    dans l'ordre (0,1), (0,2), ..., (4,5) ; une valeur positive fait voter pour i.
+    bonus : ajouté à chaque duel où l'inclusion est engagée, en sa faveur.
+    Avec bonus = 0, on retrouve exactement predict : à égalité de votes, la classe
+    de plus petit numéro l'emporte, comme dans libsvm (argmax garde le premier maximum).
+    """
+    nb_classes = len(tp.NEU_CLASSES)
+    votes = np.zeros((len(duels), nb_classes))
+    k = 0
+    for i in range(nb_classes):
+        for j in range(i + 1, nb_classes):
+            d = duels[:, k].copy()
+            if i == classe_rare:
+                d += bonus
+            elif j == classe_rare:
+                d -= bonus
+            votes[d > 0, i] += 1
+            votes[d <= 0, j] += 1
+            k += 1
+    return votes.argmax(axis=1)
+
+
+def decider(scores, seuil=None, bonus=None, classe_rare=config.RARES["classe_rare"]):
+    """Décision finale à partir des scores d'un système.
+
+    DL (probabilités, une colonne par classe) : la classe la plus probable, comme predict ;
+    avec un seuil, inclusion dès que sa probabilité atteint le seuil.
+    Baseline (15 duels du SVC) : le vote du SVC, comme predict ; avec un bonus, les frontières
+    entre l'inclusion et les autres classes sont déplacées en faveur de l'inclusion.
+    """
+    scores = np.asarray(scores, dtype=float)
+    if scores.shape[1] != len(tp.NEU_CLASSES):
+        return voter_svc(scores, bonus=bonus or 0.0, classe_rare=classe_rare)
+
+    pred = scores.argmax(axis=1)
+    if seuil is not None:
+        pred[scores[:, classe_rare] >= seuil] = classe_rare
+    return pred
+
+
+def verifier_references(scores, y_val, donnees_cache, reglee):
+    """Vérifie que les références recalculées depuis le cache redonnent les phases 2 et 3.
+
+    Si ce n'est pas le cas, les représentations ne sont pas celles des phases précédentes
+    et les solutions ne seraient pas comparées sur les mêmes données.
+    """
+    for seed in scores:
+        m_dl = calculer_metriques(y_val, decider(scores[seed][("DL", "simple")]))
+        pred_svm = decider(scores[seed][("Baseline", "simple")])
+        m_svm = calculer_metriques(y_val, pred_svm)
+        attendu_dl = donnees_cache["par_graine"][str(seed)]["reduit"]["DL"]
+        attendu_svm = reglee["par_graine"][str(seed)]["metriques"]
+
+        # La phase 3 a gardé toutes les prédictions de la baseline réglée : on les compare une à une
+        nb_diff = int(np.sum(pred_svm != np.asarray(reglee["par_graine"][str(seed)]["pred"])))
+        if nb_diff:
+            raise RuntimeError(f"Baseline réglée, tirage {seed} : {nb_diff} prédiction(s) différente(s) "
+                               f"de la phase 3.")
+
+        for nom, obtenu, attendu in (("DL", m_dl, attendu_dl), ("Baseline réglée", m_svm, attendu_svm)):
+            if (obtenu["vp"], obtenu["cout"]) != (attendu["vp"], attendu["cout"]):
+                raise RuntimeError(
+                    f"{nom}, tirage {seed} : {obtenu['rappel_str']} pour {obtenu['cout']:.0f} €, "
+                    f"au lieu de {attendu['rappel_str']} pour {attendu['cout']:.0f} € en phase 2/3."
+                )
+
+    print("Références retrouvées à l'identique : DL et baseline réglée, sur tous les tirages.")
+
+
+def choisir_parametre(valeurs, scores_par_tirage, y_val, cle):
+    """Valeur (seuil ou bonus) qui minimise le coût total cumulé sur les tirages.
+
+    Une seule valeur pour tous les tirages : c'est elle qui sera figée.
+    On minimise le coût (hypothèses de config.COUTS), pas le F1.
+    En cas d'égalité, le milieu du plateau, moins sensible au hasard.
+    """
+    couts = np.array([
+        sum(calculer_cout_total(y_val, decider(s, **{cle: v})) for s in scores_par_tirage)
+        for v in valeurs
+    ])
+    meilleurs = valeurs[couts == couts.min()]
+    return float(meilleurs[len(meilleurs) // 2]), couts
+
+
+def _nom_systeme(methode, entrainement, regle):
+    nom = f"{methode} {entrainement}"
+    return f"{nom} + {regle}" if regle else nom
+
+
+def evaluer_solutions(scores, y_val, graines):
+    """Évalue chaque système sur chaque tirage, avec le seuil ou le bonus choisi par les coûts."""
+    resultats = {}
+
+    for methode, entrainement, regle in SYSTEMES:
+        nom = _nom_systeme(methode, entrainement, regle)
+        scores_tirages = [scores[s][(methode, entrainement)] for s in graines]
+
+        parametre, courbe, valeurs = None, None, None
+        if regle == "seuil":
+            valeurs = SEUILS_DL
+        elif regle == "bonus":
+            valeurs = BONUS_SVC
+        if valeurs is not None:
+            parametre, courbe = choisir_parametre(valeurs, scores_tirages, y_val, regle)
+            # Un optimum au bord de la grille veut dire que le vrai optimum est peut-être au-delà
+            if parametre in (float(valeurs[0]), float(valeurs[-1])):
+                print(f"Attention : {nom}, {regle} = {parametre:g} est au bord de la grille "
+                      f"[{valeurs[0]:g}, {valeurs[-1]:g}] : élargir la grille.")
+
+        options = {regle: parametre} if regle else {}
+        par_tirage = {}
+        for seed, sc in zip(graines, scores_tirages):
+            m = calculer_metriques(y_val, decider(sc, **options))
+            m["fausses_alertes"] = m["nb_predits_rares"] - m["vp"]
+            par_tirage[seed] = m
+
+        resultats[nom] = {
+            "methode": methode,
+            "entrainement": entrainement,
+            "regle": regle,
+            "parametre": parametre,
+            "valeurs": None if valeurs is None else valeurs.tolist(),
+            "courbe": None if courbe is None else courbe.tolist(),
+            "par_tirage": par_tirage,
+        }
+
+    return resultats
+
+
+def ecrire_solutions(dossier_sortie, solutions, graines):
+    """Tableau de comparaison, courbes coût / seuil et système retenu."""
+    couts = config.COUTS
+    seuil_theorique = couts["fausse_alerte_rare"] / (couts["fausse_alerte_rare"] + couts["rare_mal_identifie"])
+
+    print("\n=== Phase 4 : solutions comparées sur la validation (5 tirages) ===")
+    print(f"Seuil théorique si les probabilités étaient fiables : "
+          f"{couts['fausse_alerte_rare']} / ({couts['fausse_alerte_rare']} + "
+          f"{couts['rare_mal_identifie']}) = {seuil_theorique:.2f}")
+
+    lignes, lignes_courbes = [], []
+    for nom, res in solutions.items():
+        pt = [res["par_tirage"][s] for s in graines]
+        inclusions = [m["vp"] for m in pt]
+        alertes = [m["fausses_alertes"] for m in pt]
+        couts_tirages = [m["cout"] for m in pt]
+        res["cout_moyen"] = float(np.mean(couts_tirages))
+
+        # Comparaison tirage par tirage avec la référence de la même méthode
+        ref = solutions[_nom_systeme(res["methode"], "simple", None)]
+        gains = [ref["par_tirage"][s]["cout"] - res["par_tirage"][s]["cout"] for s in graines]
+        res["tirages_gagnes"] = sum(g > 0 for g in gains)
+        res["tirages_perdus"] = sum(g < 0 for g in gains)
+
+        parametre = "" if res["parametre"] is None else f" ({res['regle']} = {res['parametre']:g})"
+        print(f"\n[{nom}]{parametre}")
+        print(f"  inclusions reconnues : {', '.join(map(str, inclusions))} sur {pt[0]['nb_vrais_rares']}")
+        print(f"  fausses alertes      : {', '.join(map(str, alertes))}")
+        print(f"  coût                 : {', '.join(f'{c:.0f}' for c in couts_tirages)} € "
+              f"(moyenne {res['cout_moyen']:.0f} €)")
+        if res["regle"] or res["entrainement"] != "simple":
+            print(f"  par rapport à {res['methode']} simple : moins cher sur {res['tirages_gagnes']} "
+                  f"tirage(s), plus cher sur {res['tirages_perdus']}")
+
+        for seed, m in zip(graines, pt):
+            lignes.append({
+                "systeme": nom,
+                "seed": seed,
+                "parametre": res["parametre"],
+                "inclusions": m["vp"],
+                "nb_inclusions": m["nb_vrais_rares"],
+                "fausses_alertes": m["fausses_alertes"],
+                "accuracy": round(m["accuracy"], 4),
+                "cout": m["cout"],
+            })
+        if res["courbe"] is not None:
+            lignes_courbes += [{"systeme": nom, res["regle"]: v, "cout_total_5_tirages": c}
+                               for v, c in zip(res["valeurs"], res["courbe"])]
+
+    _ecrire_csv(dossier_sortie / "solutions_validation.csv", lignes)
+    for regle in ("seuil", "bonus"):
+        courbes = [l for l in lignes_courbes if regle in l]
+        if courbes:
+            _ecrire_csv(dossier_sortie / f"courbe_cout_{regle}.csv", courbes)
+
+    # Système au coût moyen le plus bas ; à égalité, le premier de SYSTEMES (le plus simple)
+    retenu = min(solutions, key=lambda n: solutions[n]["cout_moyen"])
+    res = solutions[retenu]
+    choix = {
+        "systeme": retenu,
+        "methode": res["methode"],
+        "ponderation": "balanced" if res["entrainement"] == "ponderee" else None,
+        "regle": res["regle"],
+        "parametre": res["parametre"],
+        "cout_moyen_validation": res["cout_moyen"],
+    }
+    with open(dossier_sortie / "choix_phase4.json", mode="w", encoding="utf-8") as f:
+        json.dump(choix, f, indent=2, ensure_ascii=False)
+
+    print(f"\nSystème au coût moyen le plus bas : {retenu} ({res['cout_moyen']:.0f} € en moyenne).")
+    print("À vérifier tirage par tirage avant de le figer dans config.RARES (phase 5).")
+    print(f"Fichiers écrits dans : {dossier_sortie}")
+    return choix
+
+
+##########################################################
 # Point d'entrée
 ##########################################################
 
@@ -530,6 +888,9 @@ def executer(reentrainer=False, regler_baseline=False):
 
     Phase 3 : baseline réglée sur chaque tirage réduit. Recalculée avec --regler, sinon relue
     depuis le cache s'il existe.
+
+    Phase 4 : solutions comparées sur la validation, à partir des représentations de chaque
+    tirage (en cache, recalculées avec --reentrainer). Nécessite la phase 3.
 
     Renvoie un dictionnaire résumant les fichiers produits.
     """
@@ -560,15 +921,28 @@ def executer(reentrainer=False, regler_baseline=False):
         reglee = calculer_baseline_reglee(graines, split_ref, parametres)
         _ecrire_json(chemin_reglee, reglee)
 
-    if reglee is not None:
-        ecrire_comparaison_baseline_reglee(dossier_sortie, donnees_cache, reglee)
-    else:
+    if reglee is None:
         print("\nBaseline réglée sur le jeu réduit : pas encore calculée (lancer avec --regler).")
+        print("Phase 4 ignorée : elle part des réglages de la phase 3.")
+        return {"graines": graines, "synthese": str(dossier_sortie / "synthese_multi_graines.csv")}
+
+    ecrire_comparaison_baseline_reglee(dossier_sortie, donnees_cache, reglee)
+
+    # Phase 4 : mêmes tirages, mêmes représentations ; seul le classifieur final change
+    representations = charger_ou_calculer_representations(
+        graines, split_ref, reglee, recalculer=reentrainer
+    )
+    scores = calculer_scores(representations, reglee)
+    verifier_references(scores, y_val, donnees_cache, reglee)
+    solutions = evaluer_solutions(scores, y_val, graines)
+    choix = ecrire_solutions(dossier_sortie, solutions, graines)
 
     return {
         "graines": graines,
         "synthese": str(dossier_sortie / "synthese_multi_graines.csv"),
-        "baseline_reglee": str(dossier_sortie / "baseline_reglee.csv") if reglee is not None else None,
+        "baseline_reglee": str(dossier_sortie / "baseline_reglee.csv"),
+        "solutions": str(dossier_sortie / "solutions_validation.csv"),
+        "choix_phase4": choix,
     }
 
 
