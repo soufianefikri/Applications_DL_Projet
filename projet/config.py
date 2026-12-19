@@ -100,6 +100,15 @@ RARES = {
     "effectif_rare": 15, # effectif TRAIN de la classe rare
     "k": 5, # nombre de cas similaires montrés au technicien
     "graines": [0, 1, 2, 3, 4],
+    # Phase 3 : réglages de la baseline retenus par la recherche en grille (--regler)
+    # sur chaque tirage réduit. Sans --regler, la phase 3 les utilise directement.
+    "reglages_baseline_reduite": {
+        0: {"taille": 128, "pixels_par_cellule": 32, "C": 10, "gamma": 0.001},
+        1: {"taille": 128, "pixels_par_cellule": 32, "C": 10, "gamma": 0.001},
+        2: {"taille": 128, "pixels_par_cellule": 32, "C": 10, "gamma": 0.001},
+        3: {"taille": 128, "pixels_par_cellule": 32, "C": 10, "gamma": 0.001},
+        4: {"taille": 128, "pixels_par_cellule": 32, "C": 10, "gamma": "scale"},
+    },
     # Configuration figée à la phase 4 (validation) : ne plus modifier après la mesure sur le test
     "solution_dl": {"ponderation": None, "seuil": 0.04},
     "solution_baseline": {"ponderation": None, "bonus": 0.5},
