@@ -8,6 +8,8 @@ Phase 4 : solutions (pondération des classes, seuil de décision tiré des coû
 Phase 5 : mesure sur le test, une seule fois, des systèmes figés.
 Phase 6 : analyse, sans rien changer aux choix : sensibilité aux hypothèses de coût
           (validation) et erreurs sur l'inclusion (test).
+Phase 7 : CLIP et DINOv2 avec le même protocole, ajoutés après la mesure du test d'EfficientNet,
+          et tableaux « aucune classe rare » contre « une classe rare ».
 
 Toutes les évaluations se font sur la validation : le test reste réservé
 à la mesure finale, une seule fois.
@@ -19,6 +21,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+import torch
 import torch.nn as nn
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_fscore_support
@@ -49,24 +52,17 @@ METHODES = ("Baseline", "DL")
 # Réduction de la classe rare
 ##########################################################
 
-def reduire_classe(
-        X_train,
+def indices_reduits(
         y_train,
         classe_rare=config.RARES["classe_rare"],
         n_keep=config.RARES["effectif_rare"],
         seed=config.GRAINE,
 ):
-    """Réduit le nombre d'exemples d'une classe donnée dans le jeu d'entraînement.
+    """Indices des images gardées dans l'entraînement réduit, dans leur ordre d'origine.
 
-    Seul l'entraînement est réduit pour simuler la rareté du défaut en production.
-    La validation et le test restent intacts afin de garantir une évaluation
-    comparable entre les différents modèles.
-
-    Le générateur aléatoire est instancié dans la fonction à partir de la graine
-    fournie pour assurer le même tirage à chaque appel, et l'ordre d'origine des
-    indices est conservé.
-
-    Renvoie le couple (X_train_rare, y_train_rare) sous forme de listes Python.
+    Le générateur aléatoire est instancié à partir de la graine fournie : même tirage à chaque
+    appel. Toutes les images des autres classes sont gardées ; n_keep images de la classe rare
+    sont tirées sans remise.
     """
     rng = np.random.default_rng(seed)
     y_arr = np.asarray(y_train)
@@ -81,11 +77,27 @@ def reduire_classe(
         )
 
     idx_rare_sub = rng.choice(idx_rare, size=n_keep, replace=False)
-    idx_train_sub = np.sort(np.concatenate([idx_others, idx_rare_sub]))
+    return np.sort(np.concatenate([idx_others, idx_rare_sub]))
 
+
+def reduire_classe(
+        X_train,
+        y_train,
+        classe_rare=config.RARES["classe_rare"],
+        n_keep=config.RARES["effectif_rare"],
+        seed=config.GRAINE,
+):
+    """Réduit le nombre d'exemples d'une classe donnée dans le jeu d'entraînement.
+
+    Seul l'entraînement est réduit pour simuler la rareté du défaut en production.
+    La validation et le test restent intacts afin de garantir une évaluation
+    comparable entre les différents modèles. Le tirage est celui d'indices_reduits.
+
+    Renvoie le couple (X_train_rare, y_train_rare) sous forme de listes Python.
+    """
+    idx_train_sub = indices_reduits(y_train, classe_rare, n_keep, seed)
     X_train_rare = [X_train[i] for i in idx_train_sub]
     y_train_rare = [y_train[i] for i in idx_train_sub]
-
     return X_train_rare, y_train_rare
 
 
@@ -1372,6 +1384,257 @@ def figure_erreurs_inclusion(dossier_sortie, split_ref, representations, rep_tes
 
 
 ##########################################################
+# Phase 7 : autres réseaux pré-entraînés (CLIP, DINOv2) et tableau des écarts
+##########################################################
+
+# Réseaux comparés à EfficientNet-B0, chargés par tp_utils (rien à installer en plus).
+# CLIP ViT-B/32 : appris sur 400 millions de paires image-texte.
+# DINOv2 ViT-S/14 : appris sans étiquettes ni texte (auto-supervisé).
+AUTRES_MODELES = ("CLIP", "DINOv2")
+
+# Grille de seuils de la phase 7 : celle de la phase 4, prolongée vers le bas (0,001 à 0,009),
+# car le seuil de DINOv2 tombait au bord (0,01). La grille d'EfficientNet (phase 4) ne change pas :
+# son seuil (0,04) était à l'intérieur de sa grille et a été figé avant le test.
+SEUILS_AUTRES = np.round(np.concatenate([np.arange(0.001, 0.0095, 0.001), SEUILS_DL]), 3)
+
+
+def charger_extracteur(nom):
+    """Réseau gelé et son prétraitement d'origine. Renvoie (fonction d'encodage, prétraitement)."""
+    appareil = tp.appareil()
+    if nom == "CLIP":
+        modele, pretraitement, _ = tp.charger_clip()
+        modele = modele.to(appareil).eval()
+        return modele.encode_image, pretraitement
+    if nom == "DINOv2":
+        modele, pretraitement = tp.charger_dino()
+        return modele.to(appareil).eval(), pretraitement
+    raise ValueError(f"Réseau inconnu : {nom}")
+
+
+@torch.no_grad()
+def extraire_embeddings_images(encoder, pretraitement, ds, taille_lot=32):
+    """Embeddings de toutes les images d'un dataset, avec le prétraitement propre au réseau.
+
+    Pas d'augmentation : chaque image a un seul embedding, le même dans tous les tirages.
+    """
+    appareil = tp.appareil()
+    sorties = []
+    for debut in range(0, len(ds), taille_lot):
+        fin = min(debut + taille_lot, len(ds))
+        lot = torch.stack([pretraitement(ds.image_brute(i).convert("RGB")) for i in range(debut, fin)])
+        sorties.append(encoder(lot.to(appareil)).float().cpu())
+    return torch.cat(sorties).numpy()
+
+
+def charger_ou_calculer_embeddings(nom, split_ref, recalculer):
+    """Embeddings d'entraînement (complet), de validation et de test d'un réseau, en cache.
+
+    Sans augmentation, l'entraînement réduit d'un tirage est un simple sous-ensemble de
+    l'entraînement complet : un seul calcul suffit pour les 5 tirages et les deux scénarios.
+    """
+    X_train, y_train, X_val, y_val, X_test, y_test, _ = split_ref
+    cle = np.array([nom, str(len(X_train)), str(len(X_val)), str(len(X_test))])
+    chemin = DOSSIER_CACHE / f"rares_embeddings_{nom.lower()}.npz"
+
+    if chemin.exists() and not recalculer:
+        donnees = np.load(chemin)
+        if np.array_equal(donnees["cle"], cle):
+            print(f"Embeddings {nom} chargés depuis : {chemin}")
+            return {k: donnees[k] for k in donnees.files}
+
+    print(f"\n--- Embeddings {nom} (entraînement, validation, test) ---")
+    ds_train, ds_val, ds_test = preparer_datasets(X_train, y_train, X_val, y_val, X_test, y_test)
+    encoder, pretraitement = charger_extracteur(nom)
+    rep = {
+        "cle": cle,
+        "e_train": extraire_embeddings_images(encoder, pretraitement, ds_train),
+        "e_val": extraire_embeddings_images(encoder, pretraitement, ds_val),
+        "e_test": extraire_embeddings_images(encoder, pretraitement, ds_test),
+    }
+    np.savez(chemin, **rep)
+    print(f"Embeddings {nom} (dimension {rep['e_train'].shape[1]}) mis en cache dans : {chemin}")
+    return rep
+
+
+def evaluer_autre_modele(emb, y_train, y_val, y_test, graines, seuil_fige):
+    """Même protocole qu'EfficientNet : régression logistique sur 60 puis 15 inclusions, 5 tirages.
+
+    Les probabilités de test ne sont calculées que si un seuil a déjà été figé dans config.py.
+    """
+    y_train = np.asarray(y_train)
+    nb_classes = len(tp.NEU_CLASSES)
+    clf_complet = entrainer_dl(emb["e_train"], y_train)
+    resultats = {"complet": {}, "reduit": {}}
+
+    for seed in graines:
+        idx = indices_reduits(y_train, seed=seed)
+        clf_reduit = entrainer_dl(emb["e_train"][idx], y_train[idx])
+        for scenario, clf in (("complet", clf_complet), ("reduit", clf_reduit)):
+            if list(clf.classes_) != list(range(nb_classes)):
+                raise RuntimeError("Les classes du classifieur ne sont pas dans l'ordre 0..5.")
+            resultats[scenario][seed] = {"val": clf.predict_proba(emb["e_val"])}
+            if seuil_fige is not None:
+                resultats[scenario][seed]["test"] = clf.predict_proba(emb["e_test"])
+    return resultats
+
+
+def _metriques_par_tirage(probas, y_vrai, graines, **options):
+    """Métriques de chaque tirage, à partir des probabilités, avec ou sans seuil."""
+    return [calculer_metriques(y_vrai, decider(probas[s], **options)) for s in graines]
+
+
+def _etendue(valeurs, decimales=0):
+    """« moyenne (min à max) », ou la valeur seule si elle ne varie pas."""
+    moyenne, mini, maxi = np.mean(valeurs), min(valeurs), max(valeurs)
+    if mini == maxi:
+        return f"{mini:.{decimales}f}"
+    return f"{moyenne:.{decimales + 1}f} ({mini:.{decimales}f} à {maxi:.{decimales}f})"
+
+
+def ecrire_tableau_ecarts(dossier_sortie, nom_fichier, titre, lignes_methodes, nb_images):
+    """Tableau « aucune classe rare » contre « une classe rare », et l'écart, par méthode.
+
+    lignes_methodes : (méthode, métriques complet, métriques réduit, nom de la solution,
+    métriques réduit + solution), chaque liste de métriques ayant un élément par tirage.
+    L'écart est calculé tirage par tirage (même graine), puis résumé.
+    """
+    print(f"\n=== {titre} ===")
+    print("Inclusions reconnues et coût pour 100 tôles : aucune classe rare -> une classe rare (écart), "
+          "puis avec la solution")
+    lignes = []
+    for methode, complet, reduit, solution, avec_solution in lignes_methodes:
+        vp_c, vp_r = [m["vp"] for m in complet], [m["vp"] for m in reduit]
+        cout_c = [m["cout"] * 100 / nb_images for m in complet]
+        cout_r = [m["cout"] * 100 / nb_images for m in reduit]
+        ecart_vp = [r - c for c, r in zip(vp_c, vp_r)]
+        ecart_cout = [r - c for c, r in zip(cout_c, cout_r)]
+        vp_s = [m["vp"] for m in avec_solution]
+        cout_s = [m["cout"] * 100 / nb_images for m in avec_solution]
+        total = complet[0]["nb_vrais_rares"]
+
+        lignes.append({
+            "methode": methode,
+            "inclusions_sans_classe_rare": _etendue(vp_c),
+            "inclusions_une_classe_rare": _etendue(vp_r),
+            "ecart_inclusions": _etendue(ecart_vp),
+            "cout_100_sans_classe_rare": _etendue(cout_c),
+            "cout_100_une_classe_rare": _etendue(cout_r),
+            "ecart_cout_100": _etendue(ecart_cout),
+            "solution": solution,
+            "inclusions_avec_solution": _etendue(vp_s),
+            "cout_100_avec_solution": _etendue(cout_s),
+            "nb_inclusions": total,
+        })
+        print(f"  {methode:16s} | inclusions sur {total} : {_etendue(vp_c)} -> {_etendue(vp_r)} "
+              f"(écart {_etendue(ecart_vp)}) | coût : {_etendue(cout_c)} € -> {_etendue(cout_r)} € "
+              f"(écart {_etendue(ecart_cout)} €) | {solution} : {_etendue(vp_s)} inclusions, "
+              f"{_etendue(cout_s)} €")
+
+    _ecrire_csv(dossier_sortie / nom_fichier, lignes)
+
+
+def controler_seuils_autres_modeles(seuils):
+    """Signale toute modification des seuils figés de CLIP et DINOv2 après leur mesure sur le test."""
+    chemin = DOSSIER_CACHE / "rares_configuration_test_autres.json"
+    actuelle = {"graines": list(config.RARES["graines"]), "seuils": seuils}
+    if not chemin.exists():
+        _ecrire_json(chemin, actuelle)
+        return
+    with open(chemin, encoding="utf-8") as f:
+        premiere = json.load(f)
+    if premiere != json.loads(json.dumps(actuelle)):
+        print("\n" + "!" * 70)
+        print("ATTENTION : les seuils figés de CLIP/DINOv2 ont changé depuis leur première mesure sur le test.")
+        print(f"  Première mesure : {premiere}")
+        print(f"  Maintenant      : {actuelle}")
+        print("!" * 70)
+
+
+def executer_autres_modeles(dossier_sortie, split_ref, graines, donnees_cache, solutions,
+                            predictions_test, recalculer):
+    """Phase 7 : CLIP et DINOv2 avec le protocole d'EfficientNet, puis tableaux des écarts.
+
+    Protocole : seuil choisi sur la validation en minimisant le coût (même grille, même règle
+    qu'en phase 4), puis figé dans config.RARES["seuils_autres_modeles"] AVANT toute mesure sur
+    le test. Tant qu'un seuil n'est pas figé, le test de ce réseau n'est pas mesuré.
+    """
+    _, y_train, _, y_val, _, y_test, _ = split_ref
+    seuils_figes = dict(config.RARES.get("seuils_autres_modeles", {}))
+    resultats = {}
+
+    print("\n=== Phase 7 : CLIP et DINOv2, même protocole qu'EfficientNet (validation) ===")
+    for nom in AUTRES_MODELES:
+        emb = charger_ou_calculer_embeddings(nom, split_ref, recalculer)
+        res = evaluer_autre_modele(emb, y_train, y_val, y_test, graines, seuils_figes.get(nom))
+
+        probas_val = [res["reduit"][s]["val"] for s in graines]
+        seuil, _ = choisir_parametre(SEUILS_AUTRES, probas_val, y_val, "seuil")
+        if seuil in (float(SEUILS_AUTRES[0]), float(SEUILS_AUTRES[-1])):
+            print(f"Attention : {nom}, seuil = {seuil:g} au bord de la grille : élargir la grille.")
+
+        complet = _metriques_par_tirage({s: res["complet"][s]["val"] for s in graines}, y_val, graines)
+        reduit = _metriques_par_tirage({s: res["reduit"][s]["val"] for s in graines}, y_val, graines)
+        avec_seuil = _metriques_par_tirage({s: res["reduit"][s]["val"] for s in graines}, y_val, graines,
+                                           seuil=seuil)
+        alertes = [m["nb_predits_rares"] - m["vp"] for m in avec_seuil]
+        print(f"\n[{nom}] dimension {emb['e_train'].shape[1]}")
+        print(f"  inclusions sur 30, aucune classe rare : {', '.join(str(m['vp']) for m in complet)}")
+        print(f"  inclusions sur 30, une classe rare    : {', '.join(str(m['vp']) for m in reduit)}")
+        print(f"  avec le seuil choisi ({seuil:g})        : {', '.join(str(m['vp']) for m in avec_seuil)} "
+              f"inclusions, {', '.join(map(str, alertes))} fausses alertes, "
+              f"coût moyen {np.mean([m['cout'] for m in avec_seuil]):.0f} € par tirage")
+
+        if nom not in seuils_figes:
+            print(f"  -> Seuil choisi sur la validation : {seuil:g}. Le figer dans "
+                  f"config.RARES['seuils_autres_modeles'] avant de mesurer le test.")
+        elif abs(seuils_figes[nom] - seuil) > 1e-9:
+            print(f"  -> Attention : seuil figé ({seuils_figes[nom]:g}) différent du seuil choisi ({seuil:g}).")
+
+        resultats[nom] = {"res": res, "complet_val": complet, "reduit_val": reduit, "seuil_val": avec_seuil}
+
+    # Tableau des écarts sur la validation (baseline et EfficientNet : phases 2 et 4)
+    par_graine = donnees_cache["par_graine"]
+    lignes_val = [
+                     ("Baseline", [par_graine[str(s)]["complet"]["Baseline"] for s in graines],
+                      [solutions["Baseline simple"]["par_tirage"][s] for s in graines], "bonus",
+                      [solutions["Baseline simple + bonus"]["par_tirage"][s] for s in graines]),
+                     ("EfficientNet-B0", [par_graine[str(s)]["complet"]["DL"] for s in graines],
+                      [solutions["DL simple"]["par_tirage"][s] for s in graines], "seuil",
+                      [solutions["DL simple + seuil"]["par_tirage"][s] for s in graines]),
+                 ] + [(nom, r["complet_val"], r["reduit_val"], "seuil", r["seuil_val"]) for nom, r in resultats.items()]
+    ecrire_tableau_ecarts(dossier_sortie, "ecarts_classe_rare_validation.csv",
+                          "Impact d'une classe rare, validation (5 tirages)", lignes_val, len(y_val))
+
+    # Test : seulement les réseaux dont le seuil a été figé avant
+    figes = [nom for nom in AUTRES_MODELES if nom in seuils_figes]
+    if not figes:
+        print("\nTest de CLIP et DINOv2 non mesuré : aucun seuil figé dans config.RARES['seuils_autres_modeles'].")
+        return
+    controler_seuils_autres_modeles({nom: seuils_figes[nom] for nom in figes})
+
+    def depuis_predictions(nom_systeme):
+        return [calculer_metriques(y_test, predictions_test[nom_systeme][s]) for s in graines]
+
+    lignes_test = [
+        ("Baseline", depuis_predictions("Baseline complète"), depuis_predictions("Baseline réglée"),
+         "bonus", depuis_predictions("Baseline réglée + bonus")),
+        ("EfficientNet-B0", depuis_predictions("DL complet"), depuis_predictions("DL"),
+         "seuil", depuis_predictions("DL + seuil")),
+    ]
+    for nom in figes:
+        res = resultats[nom]["res"]
+        test_c = {s: res["complet"][s]["test"] for s in graines}
+        test_r = {s: res["reduit"][s]["test"] for s in graines}
+        lignes_test.append((nom, _metriques_par_tirage(test_c, y_test, graines),
+                            _metriques_par_tirage(test_r, y_test, graines),
+                            f"seuil {seuils_figes[nom]:g}",
+                            _metriques_par_tirage(test_r, y_test, graines, seuil=seuils_figes[nom])))
+    ecrire_tableau_ecarts(dossier_sortie, "ecarts_classe_rare_test.csv",
+                          "Impact d'une classe rare, test (5 tirages, mesuré une seule fois)",
+                          lignes_test, len(y_test))
+
+
+##########################################################
 # Point d'entrée
 ##########################################################
 
@@ -1392,6 +1655,9 @@ def executer(reentrainer=False, regler_baseline=False):
     Phase 5 : systèmes figés (config.RARES) mesurés sur le test, pour chaque tirage.
 
     Phase 6 : sensibilité aux coûts (validation) et analyse des erreurs (test), sans rien changer.
+
+    Phase 7 : CLIP et DINOv2, seuil choisi sur la validation puis figé dans
+    config.RARES["seuils_autres_modeles"] avant leur test ; tableaux des écarts.
 
     Renvoie un dictionnaire résumant les fichiers produits.
     """
@@ -1456,6 +1722,10 @@ def executer(reentrainer=False, regler_baseline=False):
     figure_erreurs_inclusion(dossier_sortie, split_ref, representations, rep_test, predictions_test,
                              seed_ref, figee)
 
+    # Phase 7 : autres réseaux pré-entraînés, même protocole ; puis tableaux des écarts
+    executer_autres_modeles(dossier_sortie, split_ref, graines, donnees_cache, solutions,
+                            predictions_test, recalculer=reentrainer)
+
     return {
         "graines": graines,
         "synthese": str(dossier_sortie / "synthese_multi_graines.csv"),
@@ -1465,9 +1735,9 @@ def executer(reentrainer=False, regler_baseline=False):
         "test": str(dossier_sortie / "test_resultats_par_tirage.csv"),
         "sensibilite": str(dossier_sortie / "sensibilite_couts.csv"),
         "erreurs_inclusion": str(dossier_sortie / "test_erreurs_inclusion.png"),
+        "ecarts": str(dossier_sortie / "ecarts_classe_rare_validation.csv"),
     }
 
 
 if __name__ == "__main__":
     executer()
-
