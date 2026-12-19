@@ -112,6 +112,8 @@ RARES = {
     # Configuration figée à la phase 4 (validation) : ne plus modifier après la mesure sur le test
     "solution_dl": {"ponderation": None, "seuil": 0.04},
     "solution_baseline": {"ponderation": None, "bonus": 0.5},
+    # Phase 7 : seuils choisis sur la validation (coût minimal), figés avant la mesure du test
+    "seuils_autres_modeles": {"CLIP": 0.08, "DINOv2": 0.01},
 }
 
 ##########################################
