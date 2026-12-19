@@ -135,7 +135,7 @@ POMPES = {
 
     # Les alertes proches comptent pour un seul déplacement du technicien : on ne va compter pour
     # moins ce nombre de secondes après le dernier déplacement
-    "refractaire_alerte": 60,
+    "refractaire_alerte": 90,
 
     # baseline retenue sur la validation
     "baseline_composantes": 2, # dimensions gardées par la PCA
