@@ -122,9 +122,24 @@ POMPES = {
     "taille_fenetre": 32, # secondes par fenêtre
     "pas": 4, # décalage entre deux fenêtres
     "epoques_ae": 30, # epochs d'entraînement de l'autoencodeur
+    "ae_latent": 16, # taille de la couche la plus étroite de l'autoencodeur
 
-    # À FIXER : quelles expériences servent à l'entraînement, à la validation (seuil) et au test,
-    # découpées par expérience ou dans le temps, jamais au hasard.
+    # Découpage par expérience (jamais au hasard) :
+    # - entraînement : anomaly-free.csv + le DÉBUT NORMAL (avant la première anomalie) des expériences listées ici ;
+    #   le fichier anomaly-free seul ne suffit pas tout seul : il date du 8/02, les valve1 et valve2 du 9/03, et leurs
+    #   capteurs (accéléromètres, débit) sont décalés de 40 à 60 écarts-types, même sans anomalie
+    # - validation : expériences complètes (réglage de la baseline, choix du seuil)
+    # - test : toutes les autres expériences, mesurées une seule fois
+    "train": {"valve1": [1, 5, 9, 13], "valve2": [0], "other": [3, 7, 11]},
+    "val": {"valve1": [0, 4, 8, 12], "valve2": [1], "other": [1, 5, 9, 13]},
+
+    # Les alertes proches comptent pour un seul déplacement du technicien : on ne va compter pour
+    # moins ce nombre de secondes après le dernier déplacement
+    "refractaire_alerte": 90,
+
+    # baseline retenue sur la validation
+    "baseline_composantes": 2, # dimensions gardées par la PCA
+    "baseline_stats": "ms", # "ms" : moyenne + écart-type par capteur ; "msp" : + pente
 }
 
 ################################################################################

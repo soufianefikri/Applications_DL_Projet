@@ -1,8 +1,8 @@
 # TO DO
 
 - Partie 1 : inspection (100%)
-- Partie 2 : pompes
-- Partie 3 : défauts rares
+- Partie 2 : défauts rares
+- Partie 3 : pompes
 
 ## Points d'attention
 
@@ -27,3 +27,6 @@
 * ~~Localisation : sorties (courbes, exemples de bonnes/mauvaises détections/oublis), métriques sur un csv~~
 
 * ~~Monter le pipeline complet : classif + loc tout in 1 go.~~
+
+
+### Partie 3 : Pompes 
