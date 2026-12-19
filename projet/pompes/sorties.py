@@ -79,26 +79,56 @@ def sauvegarder_validation(baseline: dict, choix: dict, references: dict):
     for nom, c in choix.items():
         write_csv(c["courbe"], SORTIES / f"validation_courbe_seuil_{nom_fichier(nom)}.csv")
 
-    figure_cout_seuil(choix)
+    figure_cout_seuil(choix, references)
 
 
 def nom_fichier(nom: str) -> str:
     return nom.lower().replace(" ", "_")
 
+def euros(valeur, _=None) -> str:
+    """12345 -> '12 345 €' (espaces insécables, lisible sur un axe ou dans un texte)."""
+    return f"{valeur:,.0f}\u00a0€".replace(",", "\u00a0")
 
-def figure_cout_seuil(choix: dict):
-    """Coût total sur la validation en fonction du seuil, une case par méthode (les échelles de score diffèrent)."""
-    fig, axes = plt.subplots(1, len(choix), figsize=(5.5 * len(choix), 3.8))
-    for ax, (nom, c) in zip(np.atleast_1d(axes), choix.items()):
-        ax.plot([l["seuil"] for l in c["courbe"]], [l["cout"] for l in c["courbe"]])
-        ax.axvline(c["seuil"], color="tab:red", linestyle="--", label=f"seuil retenu : {c['seuil']:.3g}")
+def figure_cout_seuil(choix: dict, references: dict):
+    """
+    Coût total sur la validation en fonction du seuil, une case par méthode (les échelles de score diffèrent).
+    Le point rouge est le seuil retenu, avec son coût écrit ; les traits gris pointillés sont les deux repères
+    sans modèle (jamais d'alerte, toujours en alerte). L'axe des seuils est zoomé autour du seuil retenu.
+    """
+    fig, axes = plt.subplots(1, len(choix), figsize=(8 * len(choix), 5.5), squeeze=False)
+    haut = 1.12 * max(r["cout"] for r in references.values())
+
+    for ax, (nom, c) in zip(axes[0], choix.items()):
+        seuils = [l["seuil"] for l in c["courbe"]]
+        couts = [l["cout"] for l in c["courbe"]]
+        ax.plot(seuils, couts, color="tab:blue", linewidth=2.2, label="coût avec ce modèle")
+
+        # repères : ce que coûterait un système sans modèle
+        for nom_ref, r in references.items():
+            ax.axhline(r["cout"], color="gray", linestyle=":", linewidth=1.5)
+            ax.text(0.99, r["cout"], f"{nom_ref} : {euros(r['cout'])}", transform=ax.get_yaxis_transform(),
+                    ha="right", va="bottom", fontsize=10, color="dimgray")
+
+        # seuil retenu et son coût
+        ax.plot(c["seuil"], c["cout"], "o", color="tab:red", markersize=10, zorder=5)
+        ax.annotate(f"Seuil retenu : {c['seuil']:.3g}\nCoût : {euros(c['cout'])}\n"
+                    f"{c['pannes_manquees']} pannes manquées, {c['fausses_alertes']} fausses alertes",
+                    xy=(c["seuil"], c["cout"]), xytext=(0.04, 0.60), textcoords="axes fraction",
+                    fontsize=11, fontweight="bold", color="tab:red", va="top",
+                    bbox={"boxstyle": "round", "facecolor": "white", "edgecolor": "tab:red"},
+                    arrowprops={"arrowstyle": "->", "color": "tab:red", "linewidth": 1.5})
+
         ax.set_xscale("log")
-        ax.set_xlabel("seuil d'alerte (échelle log)")
-        ax.set_ylabel("coût total sur la validation (€)")
-        ax.set_title(nom)
-        ax.legend()
+        ax.set_xlim(c["seuil"] / 10, c["seuil"] * 10)  # zoom : la zone utile est autour du seuil retenu
+        ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:g}"))
+        ax.set_ylim(0, haut)
+        ax.yaxis.set_major_formatter(plt.FuncFormatter(euros))
+        ax.grid(alpha=0.3)
+        ax.set_title(f"{nom} : coût selon le seuil (validation)", fontsize=13)
+        ax.set_xlabel("seuil d'alerte (échelle log)\nbas : on alerte souvent    |    haut : on alerte rarement", fontsize=10)
+        ax.set_ylabel("coût total sur la validation")
     fig.tight_layout()
-    
+   
     save_fig(fig, SORTIES / "validation_cout_seuil.png")
 
 
