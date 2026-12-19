@@ -90,3 +90,43 @@ phase 3 : `baseline_reglee.csv` ; phase 4 : `solutions_validation.csv`, `courbe_
 test : `test_resultats_par_tirage.csv`, `test_rappel_par_type.csv` ; analyse : `sensibilite_couts.csv`,
 `test_erreurs_inclusion.png` ; écarts par réseau : `ecarts_classe_rare_validation.csv`,
 `ecarts_classe_rare_test.csv`).
+
+
+### Partie pompes (SKAB : détection d'anomalies sur les capteurs d'une pompe)
+
+#### Hypothèses
+
+1. **Une expérience est un essai complet :** Chaque expérience SKAB dure 12 à 20 minutes : le plus souvent du fonctionnement normal, puis un seul segment d'anomalie. L'évaluation de chaque essai ne fait séparement : est-ce que la panne est détectée, combien de fausses alertes avant, au bout de combien de temps.
+
+2. **Seul le fonctionnement normal sert à apprendre :** Les pannes sont rares et de natures très différentes (vanne, fuite, balourd, cavitation...), on ne peut pas supposer en avoir des exemples. Les modèles apprennent donc à quoi ressemble un fonctionnement normal, et signalent ce qui s'en écarte.
+
+3. **Le "normal" dépend de la session d'enregistrement :** Le fichier `anomaly-free` (8 février) ne représente pas les expériences `valve1` et `valve2` (9 mars) : leurs accéléromètres et leur débit sont décalés de 40 à 60 écarts-types, même sans anomalie. Un modèle entraîné sur ce seul fichier jugeait toute la session de mars anormale. On suppose donc qu'en production on dispose, pour une pompe donnée, de quelques minutes de fonctionnement normal : on ajoute à l'entraînement le début normal (avant la première anomalie) de 8 expériences, au moins une par session.
+
+4. **Une alerte ne regarde que le passé :** Une fenêtre prend l'étiquette de son dernier point, et l'alerte est datée de la fin de la fenêtre. Le système ne voit jamais ce qui se passe après l'instant où il décide.
+
+5. **Evaluation des coûts pour déterminer le seuil d'alerte :** Chaque erreur est comptée là où elle coûte réellement de l'argent :
+    - Une **fausse alerte** (alerte alors qu'il n'y a pas d'anomalie) coûte un déplacement de technicien : 200 €. Des alertes rapprochées comptent pour un seul déplacement : un nouveau déplacement n'est compté que s'il arrive au moins N s après le précédent. Sans cela, rester en alerte en permanence ne coûterait qu'une fausse alerte par expérience, et le meilleur seuil serait "toujours alerter". Ces N s sont arbitraires : en les allongeant, la fausse alerte coûte de moins en moins, et au-delà de la durée d'un essai on retombe dans ce cas.
+    - Une **panne manquée** (aucune alerte pendant l'anomalie) coûte 10 000 € : arrêt non planifié et réparation en urgence. Une seule alerte pendant l'anomalie suffit à compter la panne comme vue : le technicien intervient.
+    - Le **délai de détection** n'entre pas dans le coût : une alerte tardive compte comme réussie, tant qu'elle arrive pendant l'anomalie. On le rapporte à côté, expérience par expérience.
+
+    Le rapport entre les deux coûts, 50, pousse à alerter beaucoup : mieux vaut un déplacement de trop qu'une panne non vue.
+
+6. **Nos conclusions valent pour ce cadre précis :** Une seule pompe sur un banc d'essai, 34 expériences enregistrées en 3 sessions, dont 17 en test : une panne manquée en plus ou en moins change le coût de 10 000 €. Les expériences `other` sont presque toutes des scénarios de panne différents, et on ne peut pas étendre ces résultats à une autre pompe sans quelques minutes de fonctionnement normal (hypothèse 3).
+
+#### Choix
+
+1. **Deux méthodes entraînées sur le normal seul :** Une référence sans deep learning (moyenne et écart-type de chaque capteur sur la fenêtre, éventuellement la pente, puis une PCA) et un autoencodeur dense (256, 64, 16, 64, 256). Dans les deux cas, le score d'une fenêtre est l'erreur de reconstruction : plus elle est grande, plus la fenêtre s'éloigne du normal. Même principe, même score : la comparaison porte que sur le modèle.
+
+2. **Découpage par expérience, jamais au hasard :** Deux fenêtres voisines partagent 87,5 % de leurs points. Un découpage au hasard mettrait presque les mêmes données en entraînement et en test. Entraînement : `anomaly-free` et le début normal de 8 expériences ; validation : 9 expériences complètes ; test : les 17 autres, mesurées une seule fois. Chaque session a au moins une expérience d'entraînement, et les scénarios `other` sont répartis entre validation et test. Le découpage est figé dans `config.POMPES` avant de regarder le test.
+
+3. **Fenêtres de 32 s, décalées de 4 s :** Une fenêtre contient 32 points sur 8 capteurs. Assez long pour des statistiques stables, assez court pour que le début d'une anomalie ne soit pas dilué dans du normal (ce qui retarderait l'alerte). Le pas de 4 s fixe la précision du délai, pour un nombre de fenêtres raisonnable. Ces valeurs viennent du TD 3 ; on a vérifié sur la validation, avec la baseline, que le coût est proche pour 32 et 64 s, et moins bon à 8-16 s et à 128 s. Avec 9 expériences, ces écarts sont faibles : 32 s est un choix raisonnable, pas un optimum démontré.
+
+4. **Normaliser avec l'entraînement seul :** Moyenne et écart-type du normal d'entraînement, appliqués tels quels à la validation et au test. Sans normalisation, la PCA et l'ae seraient dominés par les capteurs aux grandes valeurs.
+
+5. **Régler la référence sur la validation :** Grille de 2, 4, 6 ou 8 composantes, avec ou sans la pente (8 configurations). Chacune est jugée avec son propre seuil optimal, et on garde la moins chère : 2 composantes, moyenne et écart-type. Ce réglage est figé dans `config.POMPES`, et l'option `--regler` refait la recherche. L'autoencodeur, lui, n'est pas réglé (30 époques, goulot de 16) : la comparaison n'est donc pas à son avantage.
+
+6. **Juger sur le coût total plutôt que sur un score par fenêtre :** L'AUC ou le F1 par fenêtre traitent un oubli et une fausse alerte comme s'ils coûtaient pareil, et mesurent des fenêtres plutôt que des pannes. On compte des pannes manquées (fois 10 000 €) et des fausses alertes (fois 200 €), avec le détail expérience par expérience : panne manquée ou non, fausses alertes, délai.
+
+7. **Choisir le seuil en minimisant le coût sur la validation :** Un seuil par méthode, car les échelles de score diffèrent. Les candidats sont des quantiles des scores de validation ; en cas d'égalité de coût, on garde le seuil le plus bas, celui qui manque le moins de pannes. Le seuil est figé avant de mesurer le test.
+
+8. **Deux repères sans modèle dans chaque tableau :** "Jamais d'alerte" et "toujours en alerte". Un modèle qui ne fait pas mieux que "toujours en alerte" ne sert à rien
