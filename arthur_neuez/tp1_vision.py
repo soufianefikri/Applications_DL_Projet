@@ -639,7 +639,7 @@ def _(np):
 
         img_float = np.array(image, dtype=float) / 255.0
         img_gray = rgb2gray(img_float)
-    
+
         hog_features = hog(
             img_gray, 
             orientations=9, 
@@ -647,18 +647,18 @@ def _(np):
             cells_per_block=(2, 2), 
             feature_vector=True
         )
-    
+
         img_np = np.array(image)
         hist_r, _ = np.histogram(img_np[:, :, 0], bins=16, range=(0, 256))
         hist_g, _ = np.histogram(img_np[:, :, 1], bins=16, range=(0, 256))
         hist_b, _ = np.histogram(img_np[:, :, 2], bins=16, range=(0, 256))
-    
+
         hist_r = hist_r.astype(float) / hist_r.sum()
         hist_g = hist_g.astype(float) / hist_g.sum()
         hist_b = hist_b.astype(float) / hist_b.sum()
-    
+
         color_features = np.concatenate([hist_r, hist_g, hist_b])
-    
+
         # Concaténation finale
         return np.concatenate([hog_features, color_features])
 
@@ -814,14 +814,14 @@ def _(torch):
         """Renvoie un AdamW avec un learning rate pour la tête et un autre pour le backbone dégelé."""
         classifier_params = [p for p in modele.classifier.parameters() if p.requires_grad]
         backbone_params = [p for p in modele.features.parameters() if p.requires_grad]
-    
+
         param_groups = [
             {"params": classifier_params, "lr": lr_tete}
         ]
         # Si tout le backbone est gelé, il n'aura rien 
         if backbone_params:
             param_groups.append({"params": backbone_params, "lr": lr_backbone})
-        
+    
         # 4. Instancier l'optimiseur AdamW avec le weight_decay demandé
         return torch.optim.AdamW(param_groups, weight_decay=1e-4)
 
@@ -1030,7 +1030,14 @@ def _(mo):
 
     Conclusion (à résolution égale, dégeler des étages vaut-il son coût par rapport à la tête seule ? Les écarts
     dépassent-ils l'incertitude de mesure ? Comment le résultat se situe-t-il par rapport au meilleur score de
-    l'étape 4 ? Quelle configuration retenez-vous ?) : ...
+    l'étape 4 ? Quelle configuration retenez-vous ?) :
+
+    > À résolution égale, dégeler des étages vaut son coût. La tête seule donne 74,3 % en 82 s,
+    contre 85,7 % avec 4 étages dégelés en 228 s : environ 11 points de plus pour un temps multiplié par presque 3. Avec
+    555 images, l'incertitude est d'environ +- 3 à 4 points. Les grands écarts la dépassent (0 étage contre 3 ou 4 étages), mais pas les petits : 0 contre 1 étage (+0,8 point), ou 3 contre 4 époques (+- 1 point).
+    Par rapport à l'étape 4, le fine-tuning à 160 px (85,7 %) reste en dessous d'EfficientNet-B0 + régression logistique
+    (94,6 %). L'écart vient sans doute de la résolution (224 px à l'étape 4) et du peu d'époques.
+    > Au final sur CPU, on retient que 4 étages dégelés, 3 époques, LR tête 1e-3 et LR backbone 3e-4 donne le meilleur score de validation dans un temps raisonnable
     """)
     return
 
@@ -1206,60 +1213,60 @@ def _():
         (par défaut, la classe prédite)."""
         activations = None
         gradients = None
-    
+
         # Définition des crochets (hooks)
         def forward_hook(module, entree, sortie):
             nonlocal activations
             activations = sortie
             # Enregistrer le hook sur la sortie pour capturer le gradient lors du backward
             sortie.register_hook(backward_hook)
-        
+    
         def backward_hook(grad):
             nonlocal gradients
             gradients = grad
 
         # Attacher le crochet à la couche choisie
         handle = couche.register_forward_hook(forward_hook)
-    
+
         # 1. Passe avant (Forward pass)
         sorties = modele(image)
-    
+
         # Si aucune classe n'est spécifiée, on prend celle qui a le score le plus élevé
         if classe is None:
             classe = sorties.argmax(dim=1).item()
-        
+    
         # Isoler le score de la classe cible
         score_cible = sorties[0, classe]
-    
+
         # 2. Rétropropagation (Backward pass) sans torch.no_grad() ni .detach()
         score_cible.backward()
-    
+
         # Retirer le crochet proprement
         handle.remove()
-    
+
         # 3. Calcul des poids alpha_k (moyenne du gradient sur les dimensions spatiales H et W)
         # gradients a la forme (B, K, H, W). On moyenne sur les axes 0, 2 et 3 pour obtenir (K,)
         poids = gradients.mean(dim=[0, 2, 3])
-    
+
         # 4. Combinaison linéaire des activations pondérées
         # activations a la forme (B, K, H, W). On multiplie chaque canal par son poids alpha_k
         # (poids[:, None, None] permet de faire correspondre les dimensions pour la multiplication)
         carte = (activations * poids[:, None, None]).sum(dim=1) # Forme (B, H, W)
-    
+
         # Appliquer ReLU
         carte = F.relu(carte)
-    
+
         # Enlever la dimension du batch (on prend le premier élément [0])
         carte = carte[0]
-    
+
         # Normaliser entre 0 et 1 (avec 1e-8 pour éviter la division par zéro si la carte est nulle)
         min_val = carte.min()
         max_val = carte.max()
         carte = (carte - min_val) / (max_val - min_val + 1e-8)
-    
+
         # Convertir en tableau numpy
         return carte.detach().cpu().numpy()
-    
+
 
     return (grad_cam,)
 
@@ -1314,7 +1321,18 @@ def _(mo):
     **Votre réponse :** le modèle regarde-t-il l'animal ou autre chose (fond, coussin, main) ?
     Les erreurs s'expliquent-elles par la zone regardée ?
 
-    ...
+    > Sur les prédictions justes, la zone chaude se situe en général sur l'animal : le museau et le front du Saint-Bernard,
+    le visage et le poitrail du Maine Coon, le corps tacheté de l'Egyptian Mau (c'est le pelage qui est regardé plutôt
+    que la tête). Pour l'English Cocker Spaniel, la carte se porte surtout sur les oreilles et le pelage autour du
+    visage, ce qui reste un indice pertinent pour cette race.
+    Sur les erreurs, la zone regardée explique souvent la faute. Great Pyrenees : la chaleur est sur le bas de l'image
+    (sol, tissu), pas sur la tête du chien, d'où la prédiction Havanese. Wheaten Terrier : la carte est sur la neige au
+    premier plan et pas sur le chien, d'où English Cocker Spaniel. Basset Hound : la carte est sur le bord gauche et sur
+    la poitrine, mais pas sur le visage, qui est pourtant le meilleur indice de cette race. Bombay : la carte est presque
+    éteinte sur tout le cadre (chat noir dans un panier, sans zone discriminante claire), et la prédiction German
+    Shorthaired est peu étayée.
+    Donc oui, plusieurs erreurs s'expliquent par un indice parasite (fond, neige, panier, sol), et le modèle ne regarde
+    pas toujours l'animal.
     """)
     return
 
@@ -1402,7 +1420,7 @@ def _(mo):
     | Problème métier | Reconnaître la race d'un animal à partir d'une photo |
     | Baseline classique et son score (test) | HOG + couleur + SVM. L'accuracy de test est 10.3%|
     | Modèle retenu et pourquoi | EfficientNet-B0 avec 4 étages dégelés (Fine-tuning). Ça un compromis entre performance et légèreté |
-    | Métrique principale et score obtenu (test, avec son intervalle à 95 %) | Accuracy globale de test : 83.4% (éval sur 555 images). |
+    | Métrique principale et score obtenu (test, avec son intervalle à 95 %) | Accuracy globale de test : 77,3 % (IC à 95 % : environ 73,8 % à 80,8 %, 555 images). |
     | Coût (temps d'entraînement, temps d'inférence, matériel) | Entraînement rapide sur CPU (quelques minutes), environ 61 ms de traitement par image. |
     | Principaux cas d'échec | Confusion entre des races de chats ou de chiens morphologiquement très proches, ou présence d'arrière-plans perturbateurs. |
     | Le deep learning est-il justifié ici ? | Oui, amplement. La performance passe d'environ 10.3% avec la baseline classique à 83.4% avec le DL |
