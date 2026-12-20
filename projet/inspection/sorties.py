@@ -96,10 +96,9 @@ def afficher_tableau(lignes: list[dict], titre: str):
 
 ### Matrice de confusion ###
 
-def matrice_confusion_classif(y_pred, y_verites, modele: str, ax=None):
+def matrice_confusion_classif(y_pred, y_verites, modele: str, ax=None, normaliser: bool = True):
     """
-    Dessine la matrice de confusion normalisée (par ligne = rappel)
-    et le sauvegarde en PNG dans sorties/inspection/.
+    Dessine la matrice de confusion, normalisée par ligne (= rappel) ou en effectifs.
     Si ax est fourni, dessine dedans, sinon crée sa propre figure.
     Renvoie la figure utilisée (fig).
 
@@ -107,11 +106,13 @@ def matrice_confusion_classif(y_pred, y_verites, modele: str, ax=None):
     
     y_pred, y_verites : prédictions et vraies étiquettes (entiers ou noms de classes).
     modele : nom du modèle dont les prédictions sont analysées
-    Renvoie le chemin du fichier écrit.
+    normaliser : True -> proportions par ligne (rappel de chaque classe) ;
+                 False -> effectifs (nombre d'images dans chaque case)
     """
 
     # calcul de la matrice (lignes = vraies classes, colonnes = classes prédites)
-    cm = confusion_matrix(y_verites, y_pred, labels=range(len(tp.NEU_CLASSES)), normalize="true")
+    cm = confusion_matrix(y_verites, y_pred, labels=range(len(tp.NEU_CLASSES)),
+                          normalize="true" if normaliser else None)
 
     if ax is None:
         fig, ax = plt.subplots(figsize=(8, 7))
@@ -119,26 +120,36 @@ def matrice_confusion_classif(y_pred, y_verites, modele: str, ax=None):
         fig = ax.figure
     
     disp = ConfusionMatrixDisplay(confusion_matrix=cm, display_labels=tp.NEU_CLASSES)
-    disp.plot(ax=ax, cmap="Blues", values_format=".2f", colorbar=True)
-    ax.set_title(f"Matrice de confusion (normalisée par ligne) : {modele}")
+    disp.plot(ax=ax, cmap="Blues", values_format=".2f" if normaliser else "d", colorbar=True,
+              xticks_rotation=45)
+    # étiquettes inclinées, ancrées par leur fin sous la colonne : les noms longs ne se chevauchent plus
+    plt.setp(ax.get_xticklabels(), ha="right", rotation_mode="anchor")
+    ax.set_title(f"Matrice de confusion ({'normalisée par ligne' if normaliser else 'effectifs'}) : {modele}")
     ax.set_xlabel("Classe prédite")
     ax.set_ylabel("Classe réelle")
 
     return fig
 
 
-def produire_matrices_classif(y_pred_baseline, y_pred_dl, y_test):
+def produire_matrices_classif(y_pred_baseline, y_pred_dl, y_test, chemin=None,
+                              titres=("Baseline SVM", "Modèle DL"), normaliser: bool = True):
     """
     Produit la figure unifiée des deux matrices de confusion côte à côte
     pour la baseline et le modèle de deep learning.
+    chemin : fichier .png écrit (par défaut dans sorties/inspection/classification/).
+    titres : noms affichés au-dessus des deux matrices (baseline, DL).
+    normaliser : True -> proportions par ligne (rappel) ; False -> effectifs.
     """
+    if chemin is None:
+        chemin = SORTIES_CLASSIF / "matrices_confusion_classification.png"
+
     fig, axes = plt.subplots(1, 2, figsize=(16, 7))
 
-    matrice_confusion_classif(y_pred_baseline, y_test, "Baseline SVM", ax=axes[0])
-    matrice_confusion_classif(y_pred_dl, y_test, "Modèle DL", ax=axes[1])
+    matrice_confusion_classif(y_pred_baseline, y_test, titres[0], ax=axes[0], normaliser=normaliser)
+    matrice_confusion_classif(y_pred_dl, y_test, titres[1], ax=axes[1], normaliser=normaliser)
 
     fig.tight_layout()
-    return sauver_figure(fig, SORTIES_CLASSIF / "matrices_confusion_classification.png")
+    return sauver_figure(fig, chemin)
 
 ### Exemples des cas de réussites/échecs ###
 
@@ -268,7 +279,8 @@ def sorties_test_classification(ds_test, y_test,
     afficher_tableau(lignes, f"Classification sur le test ({len(y_test)} images)")
 
     classif_par_classe(y_test, {"baseline": b["y_pred"], "dl": dl["y_pred"]})
-    produire_matrices_classif(b["y_pred"], dl["y_pred"], y_test)
+    produire_matrices_classif(b["y_pred"], dl["y_pred"], y_test,
+                              chemin=SORTIES_CLASSIF / "matrices_confusion_classification.png")
     exemples_classification(ds_test, y_test, b["y_pred"], dl["y_pred"], dl["y_proba"], n=n_exemples)
 
 

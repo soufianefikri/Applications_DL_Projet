@@ -109,38 +109,38 @@ def preparer_localisation(split=None):
 ##########################################################
 
 def pipeline_classification(split, regler_baseline: bool = False):
-    print("------------ CLASSIFICATION DU TYPE DE DEFAUT ------------")
+    print("\n------------ CLASSIFICATION DU TYPE DE DEFAUT ------------")
 
-    print("----- 1. Préparation des données -----")
+    print("\n----- 1. Préparation des données -----")
     y_train, y_val, y_test, ds_train, ds_val, ds_test = preparer_classification(split)
-    print("----- 2. Baseline HOG+LBP+SVM -----")
+    print("\n----- 2. Baseline HOG+LBP+SVM -----")
     baseline = regler_ou_charger_baseline_classif(ds_train, ds_val, y_train, y_val, regler=regler_baseline)
-    print(f"----- 2. Modèle DL : EfficientNet-b0 tronqué à features[:{PARAMS['classifieur_k']}] + régression logistique -----")
+    print(f"\n----- 2. Modèle DL : EfficientNet-b0 tronqué à features[:{PARAMS['classifieur_k']}] + régression logistique -----")
     modele = charger_modele_tronque(ds_train, ds_val, y_train, y_val, k=PARAMS["classifieur_k"])
-    print(f"----- 3. Comparatif sur la validation -----")
+    print(f"\n----- 3. Comparatif sur la validation -----")
     sorties.tableau_validation(baseline, modele)
-    print(f"----- 4. Test -----")
+    print(f"\n----- 4. Test -----")
     evaluation = evaluer_classification(ds_test, y_test, baseline, modele)
     sorties.sorties_test_classification(ds_test, y_test, baseline, modele, evaluation)
 
 def pipeline_localisation(split, reentrainer: bool = False, regler_baseline: bool = False):
-    print("------------ LOCALISATION DU DEFAUT SUR LA TÔLE ------------")
+    print("\n------------ LOCALISATION DU DEFAUT SUR LA TÔLE ------------")
 
-    print("----- 1. Préparation du jeu YOLO -----")
+    print("\n----- 1. Préparation du jeu YOLO -----")
     config_yolo, images_val, images_test = preparer_localisation(split)
-    print("----- 2. Baseline fond local -----")
+    print("\n----- 2. Baseline fond local -----")
     baseline = regler_ou_charger_baseline_localisation(images_val, regler=regler_baseline)
 
-    print(f"----- 3. Modèle DL : YOLO -----")
+    print(f"\n----- 3. Modèle DL : YOLO -----")
     print("3.1 Fine-tuning ou rechargement des poids")
     modele = entrainer_ou_charger_yolo(config_yolo, reentrainer=reentrainer)
     print("3.2 YOLO sur la validation : AP et comptage selon les seuils de confiance")
     resultats_val = resultats_validation_yolo(modele, config_yolo, images_val)
     print("3.3 Choix du seuil de confiance par les coûts (validation)")
     choix = choisir_seuil(images_val, resultats_val["predictions_val"])
-    print(f"----- 4. Comparatif sur la validation -----")
+    print(f"\n----- 4. Comparatif sur la validation -----")
     sorties.sauvegarder_validation_localisation(images_val, baseline, resultats_val, choix)
-    print(f"----- 4. Test -----")
+    print(f"\n----- 4. Test -----")
     evaluation = evaluer_localisation(images_test, baseline["reglage"], modele, 
                                       choix["seuil_confiance"],
                                       cout_fausse_alerte=choix["cout_fausse_alerte"],

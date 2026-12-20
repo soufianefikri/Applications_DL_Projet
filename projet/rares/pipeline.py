@@ -14,17 +14,13 @@ Phase 7 : CLIP et DINOv2 avec le même protocole, ajoutés après la mesure du t
 Toutes les évaluations se font sur la validation : le test reste réservé
 à la mesure finale, une seule fois.
 """
-import csv
 import json
-import unicodedata
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 import torch
 import torch.nn as nn
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, confusion_matrix, precision_recall_fscore_support
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
@@ -41,11 +37,26 @@ from inspection.classification import (
     retirer_tete,
 )
 from inspection.pipeline import preparer_datasets, preparer_split
+from rares.metriques import calculer_cout_total, calculer_metriques
+from rares.sorties import (
+    afficher_autre_modele,
+    afficher_metriques,
+    analyser_erreurs_test,
+    ecrire_comparaison_baseline_reglee,
+    ecrire_json,
+    ecrire_resultats_test,
+    ecrire_sensibilite,
+    ecrire_solutions,
+    ecrire_tableau_ecarts,
+    ecrire_tableaux_et_matrices,
+    figure_courbes_cout,
+    figure_erreurs_inclusion,
+    nom_systeme,
+)
 
 
 # Dossier de cache à côté de sorties/ : ne dépend pas du dossier d'où la commande est lancée
 DOSSIER_CACHE = Path(config.SORTIES).parent / "cache"
-METHODES = ("Baseline", "DL")
 
 
 ##########################################################
@@ -170,76 +181,6 @@ def verifier_reduction(split_ref, split_reduit, seed=config.GRAINE):
 
 
 ##########################################################
-# Coût et métriques
-##########################################################
-
-def calculer_cout_total(y_vrai, y_pred, classe_rare=config.RARES["classe_rare"], couts=None):
-    """Calcule le coût total des erreurs de classification selon config.COUTS.
-
-    Une bonne prédiction ne coûte rien. Chaque erreur est facturée selon trois cas :
-    classe rare manquée, fausse alerte sur la classe rare, ou confusion entre deux
-    types courants. couts : autres hypothèses de coût (analyse de sensibilité), sinon config.COUTS.
-    """
-    couts = config.COUTS if couts is None else couts
-    total = 0.0
-
-    for vrai, predit in zip(y_vrai, y_pred):
-        vrai_i, predit_i = int(vrai), int(predit)
-        if vrai_i == predit_i:
-            continue
-
-        if vrai_i == classe_rare:
-            total += couts["rare_mal_identifie"]
-        elif predit_i == classe_rare:
-            total += couts["fausse_alerte_rare"]
-        else:
-            total += couts["confusion_courante"]
-
-    return total
-
-
-def calculer_metriques(y_vrai, y_pred, classe_rare=config.RARES["classe_rare"]):
-    """Calcule le rappel, la précision, le F1 sur la classe rare, l'accuracy et le coût."""
-    y_vrai_arr = np.asarray(y_vrai)
-    y_pred_arr = np.asarray(y_pred)
-
-    precision, rappel, f1, _ = precision_recall_fscore_support(
-        y_vrai_arr,
-        y_pred_arr,
-        labels=[classe_rare],
-        zero_division=0,
-    )
-
-    nb_vrais_rares = int(np.sum(y_vrai_arr == classe_rare))
-    nb_predits_rares = int(np.sum(y_pred_arr == classe_rare))
-    vp = int(np.sum((y_vrai_arr == classe_rare) & (y_pred_arr == classe_rare)))
-
-    return {
-        "rappel": float(rappel[0]),
-        "rappel_str": f"{vp} sur {nb_vrais_rares}",
-        "precision": float(precision[0]),
-        "precision_str": f"{vp} sur {nb_predits_rares}",
-        "vp": vp,
-        "nb_vrais_rares": nb_vrais_rares,
-        "nb_predits_rares": nb_predits_rares,
-        "f1": float(f1[0]),
-        "accuracy": float(accuracy_score(y_vrai_arr, y_pred_arr)),
-        "cout": float(calculer_cout_total(y_vrai_arr, y_pred_arr, classe_rare=classe_rare)),
-    }
-
-
-def _afficher_metriques(nom, m):
-    print(
-        f"[{nom}] "
-        f"Rappel inclusion: {m['rappel']:.3f} ({m['rappel_str']}) | "
-        f"Précision: {m['precision']:.3f} ({m['precision_str']}) | "
-        f"F1: {m['f1']:.3f} | "
-        f"Accuracy: {m['accuracy']:.3f} | "
-        f"Coût: {m['cout']:.0f} €"
-    )
-
-
-##########################################################
 # Cache
 ##########################################################
 
@@ -263,19 +204,6 @@ def _lire_cache(chemin, parametres):
         return None
     print(f"Chargement des résultats en cache depuis : {chemin}")
     return donnees
-
-
-def _ecrire_json(chemin, donnees):
-    with open(chemin, mode="w", encoding="utf-8") as f:
-        json.dump(donnees, f, indent=2, ensure_ascii=False)
-    print(f"Résultats mis en cache dans : {chemin}")
-
-
-def _ecrire_csv(chemin, lignes):
-    with open(chemin, mode="w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(lignes[0].keys()))
-        writer.writeheader()
-        writer.writerows(lignes)
 
 
 ##########################################################
@@ -306,7 +234,7 @@ def evaluer_scenario(nom_scenario, ds_train, ds_val, y_train, y_val, seed=config
 
     print(f"\n=== Scénario : {nom_scenario} ===")
     for methode, m in resultats.items():
-        _afficher_metriques(methode, m)
+        afficher_metriques(methode, m)
 
     return resultats, predictions_val
 
@@ -354,124 +282,6 @@ def calculer_complet_vs_reduit(graines, split_ref, parametres):
         "par_graine": par_graine,
         "pred_reduit_ref": pred_reduit_ref,
     }
-
-
-def _ecrire_tableaux_et_matrices(dossier_sortie, donnees_cache, y_val, seed_ref):
-    """Génère les CSV de comparaison, de synthèse multi-graines et les matrices de confusion."""
-    graines = donnees_cache["graines"]
-    par_graine = donnees_cache["par_graine"]
-    pred_reduit_ref = donnees_cache["pred_reduit_ref"]
-    metriques_cles = ["rappel", "precision", "f1", "accuracy", "cout"]
-
-    # 1. Tableau comparatif sur la graine de référence
-    res_c_ref = par_graine[str(seed_ref)]["complet"]
-    res_r_ref = par_graine[str(seed_ref)]["reduit"]
-
-    lignes = []
-    for methode in METHODES:
-        ligne = {"methode": methode, "seed": seed_ref}
-        for cle in metriques_cles:
-            val_c = res_c_ref[methode][cle]
-            val_r = res_r_ref[methode][cle]
-            ligne[f"{cle}_complet"] = round(val_c, 4)
-            ligne[f"{cle}_reduit"] = round(val_r, 4)
-            ligne[f"{cle}_ecart"] = round(val_r - val_c, 4)
-        ligne["rappel_inclusion_detail_complet"] = res_c_ref[methode]["rappel_str"]
-        ligne["rappel_inclusion_detail_reduit"] = res_r_ref[methode]["rappel_str"]
-        ligne["precision_inclusion_detail_complet"] = res_c_ref[methode]["precision_str"]
-        ligne["precision_inclusion_detail_reduit"] = res_r_ref[methode]["precision_str"]
-        lignes.append(ligne)
-
-    chemin_csv = dossier_sortie / "comparaison_complet_vs_reduit.csv"
-    _ecrire_csv(chemin_csv, lignes)
-    print(f"\nTableau comparatif (seed={seed_ref}) écrit dans : {chemin_csv}")
-
-    # 2. Résultats détaillés par graine
-    lignes_detail = []
-    for seed in graines:
-        for scenario in ("complet", "reduit"):
-            for methode in METHODES:
-                m = par_graine[str(seed)][scenario][methode]
-                lignes_detail.append({
-                    "seed": seed,
-                    "scenario": scenario,
-                    "methode": methode,
-                    "rappel": round(m["rappel"], 4),
-                    "rappel_str": m["rappel_str"],
-                    "precision": round(m["precision"], 4),
-                    "precision_str": m["precision_str"],
-                    "f1": round(m["f1"], 4),
-                    "accuracy": round(m["accuracy"], 4),
-                    "cout": round(m["cout"], 4),
-                })
-
-    chemin_detail = dossier_sortie / "resultats_par_graine.csv"
-    _ecrire_csv(chemin_detail, lignes_detail)
-
-    # 3. Synthèse multi-graines : étendues (min à max) et valeurs de chaque graine
-    print("\n=== Synthèse multi-graines (étendues min à max) ===")
-    lignes_resume = []
-    for methode in METHODES:
-        ligne = {"methode": methode}
-        print(f"\n[{methode}]")
-
-        for scenario in ("complet", "reduit"):
-            vps = [par_graine[str(s)][scenario][methode]["vp"] for s in graines]
-            total_rares = par_graine[str(graines[0])][scenario][methode]["nb_vrais_rares"]
-            etendue_img = (
-                f"{min(vps)} sur {total_rares}"
-                if min(vps) == max(vps)
-                else f"{min(vps)} à {max(vps)} sur {total_rares}"
-            )
-            valeurs = ", ".join(str(v) for v in vps)
-            ligne[f"rappel_images_{scenario}"] = etendue_img
-            ligne[f"rappel_images_{scenario}_par_graine"] = valeurs
-            print(f"  inclusions détectées ({scenario:7s}) : {etendue_img}  ({valeurs})")
-
-        for cle in metriques_cles:
-            vals_c = [par_graine[str(s)]["complet"][methode][cle] for s in graines]
-            vals_r = [par_graine[str(s)]["reduit"][methode][cle] for s in graines]
-            min_c, max_c = min(vals_c), max(vals_c)
-            min_r, max_r = min(vals_r), max(vals_r)
-
-            ligne[f"{cle}_complet_min"] = round(min_c, 4)
-            ligne[f"{cle}_complet_max"] = round(max_c, 4)
-            ligne[f"{cle}_reduit_min"] = round(min_r, 4)
-            ligne[f"{cle}_reduit_max"] = round(max_r, 4)
-
-            if cle == "cout":
-                print(f"  {cle:10s} : complet=[{min_c:.0f} à {max_c:.0f} €] | "
-                      f"réduit=[{min_r:.0f} à {max_r:.0f} €]")
-            else:
-                print(f"  {cle:10s} : complet=[{min_c:.3f} à {max_c:.3f}] | "
-                      f"réduit=[{min_r:.3f} à {max_r:.3f}]")
-        lignes_resume.append(ligne)
-
-    chemin_resume = dossier_sortie / "synthese_multi_graines.csv"
-    _ecrire_csv(chemin_resume, lignes_resume)
-    print(f"\nFichiers écrits : {chemin_detail} et {chemin_resume}")
-
-    # 4. Matrices de confusion des modèles réduits sur la graine de référence
-    noms_classes = list(tp.NEU_CLASSES)
-    idx_rare = config.RARES["classe_rare"]
-    nom_rare = noms_classes[idx_rare]
-
-    for methode, y_pred in pred_reduit_ref.items():
-        cm = confusion_matrix(y_val, y_pred, labels=range(len(noms_classes)))
-        chemin_cm = dossier_sortie / f"matrice_confusion_reduit_{methode.lower()}.csv"
-
-        with open(chemin_cm, mode="w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            writer.writerow(["vrai\\predit"] + noms_classes)
-            for nom, row in zip(noms_classes, cm):
-                writer.writerow([nom] + row.tolist())
-
-        print(f"\n--- Matrice de confusion ({methode}, réduit, seed={seed_ref}, validation) ---")
-        print(cm)
-
-        detail_ligne = {nom: int(nb) for nom, nb in zip(noms_classes, cm[idx_rare])}
-        print(f"Répartition des vraies '{nom_rare}' prédites : {detail_ligne}")
-        print(f"Sauvegardée dans : {chemin_cm}")
 
 
 ##########################################################
@@ -565,42 +375,6 @@ def signaler_reglages_differents(reglee, reglages_config):
             print(f"    {s}: {r},")
     else:
         print("\nLa recherche en grille retrouve les réglages figés dans config.py.")
-
-
-def ecrire_comparaison_baseline_reglee(dossier_sortie, donnees_cache, reglee):
-    """Compare, tirage par tirage, la baseline figée, la baseline réglée et le DL (scénario réduit)."""
-    par_graine = donnees_cache["par_graine"]
-    lignes, lignes_grille = [], []
-
-    print("\n=== Scénario réduit : baseline figée, baseline réglée et DL ===")
-    for seed in donnees_cache["graines"]:
-        figee = par_graine[str(seed)]["reduit"]["Baseline"]
-        dl = par_graine[str(seed)]["reduit"]["DL"]
-        r = reglee["par_graine"][str(seed)]
-        m = r["metriques"]
-
-        lignes.append({
-            "seed": seed,
-            "inclusions_figee": figee["vp"],
-            "inclusions_reglee": m["vp"],
-            "inclusions_dl": dl["vp"],
-            "accuracy_figee": round(figee["accuracy"], 4),
-            "accuracy_reglee": round(m["accuracy"], 4),
-            "cout_figee": figee["cout"],
-            "cout_reglee": m["cout"],
-            "cout_dl": dl["cout"],
-            **{f"reglage_{k}": v for k, v in r["reglage"].items()},
-        })
-        lignes_grille += [{"seed": seed, **ligne} for ligne in r["grille"]]
-
-        print(f"  tirage {seed} : figée {figee['rappel_str']} ({figee['accuracy']:.3f}) | "
-              f"réglée {m['rappel_str']} ({m['accuracy']:.3f}) | "
-              f"DL {dl['rappel_str']} | réglage retenu {r['reglage']}")
-
-    _ecrire_csv(dossier_sortie / "baseline_reglee.csv", lignes)
-    if lignes_grille:  # seulement après une recherche en grille (--regler)
-        _ecrire_csv(dossier_sortie / "baseline_reglee_grilles.csv", lignes_grille)
-    print(f"Fichiers écrits dans : {dossier_sortie}")
 
 
 ##########################################################
@@ -829,17 +603,12 @@ def choisir_parametre(valeurs, scores_par_tirage, y_val, cle, couts=None):
     return float(meilleurs[len(meilleurs) // 2]), couts
 
 
-def _nom_systeme(methode, entrainement, regle):
-    nom = f"{methode} {entrainement}"
-    return f"{nom} + {regle}" if regle else nom
-
-
 def evaluer_solutions(scores, y_val, graines):
     """Évalue chaque système sur chaque tirage, avec le seuil ou le bonus choisi par les coûts."""
     resultats = {}
 
     for methode, entrainement, regle in SYSTEMES:
-        nom = _nom_systeme(methode, entrainement, regle)
+        nom = nom_systeme(methode, entrainement, regle)
         scores_tirages = [scores[s][(methode, entrainement)] for s in graines]
 
         parametre, courbe, valeurs = None, None, None
@@ -872,81 +641,6 @@ def evaluer_solutions(scores, y_val, graines):
         }
 
     return resultats
-
-
-def ecrire_solutions(dossier_sortie, solutions, graines):
-    """Tableau de comparaison, courbes coût / seuil et système retenu."""
-    couts = config.COUTS
-    seuil_theorique = couts["fausse_alerte_rare"] / (couts["fausse_alerte_rare"] + couts["rare_mal_identifie"])
-
-    print("\n=== Phase 4 : solutions comparées sur la validation (5 tirages) ===")
-    print(f"Seuil théorique si les probabilités étaient fiables : "
-          f"{couts['fausse_alerte_rare']} / ({couts['fausse_alerte_rare']} + "
-          f"{couts['rare_mal_identifie']}) = {seuil_theorique:.2f}")
-
-    lignes, lignes_courbes = [], []
-    for nom, res in solutions.items():
-        pt = [res["par_tirage"][s] for s in graines]
-        inclusions = [m["vp"] for m in pt]
-        alertes = [m["fausses_alertes"] for m in pt]
-        couts_tirages = [m["cout"] for m in pt]
-        res["cout_moyen"] = float(np.mean(couts_tirages))
-
-        # Comparaison tirage par tirage avec la référence de la même méthode
-        ref = solutions[_nom_systeme(res["methode"], "simple", None)]
-        gains = [ref["par_tirage"][s]["cout"] - res["par_tirage"][s]["cout"] for s in graines]
-        res["tirages_gagnes"] = sum(g > 0 for g in gains)
-        res["tirages_perdus"] = sum(g < 0 for g in gains)
-
-        parametre = "" if res["parametre"] is None else f" ({res['regle']} = {res['parametre']:g})"
-        print(f"\n[{nom}]{parametre}")
-        print(f"  inclusions reconnues : {', '.join(map(str, inclusions))} sur {pt[0]['nb_vrais_rares']}")
-        print(f"  fausses alertes      : {', '.join(map(str, alertes))}")
-        print(f"  coût                 : {', '.join(f'{c:.0f}' for c in couts_tirages)} € "
-              f"(moyenne {res['cout_moyen']:.0f} €)")
-        if res["regle"] or res["entrainement"] != "simple":
-            print(f"  par rapport à {res['methode']} simple : moins cher sur {res['tirages_gagnes']} "
-                  f"tirage(s), plus cher sur {res['tirages_perdus']}")
-
-        for seed, m in zip(graines, pt):
-            lignes.append({
-                "systeme": nom,
-                "seed": seed,
-                "parametre": res["parametre"],
-                "inclusions": m["vp"],
-                "nb_inclusions": m["nb_vrais_rares"],
-                "fausses_alertes": m["fausses_alertes"],
-                "accuracy": round(m["accuracy"], 4),
-                "cout": m["cout"],
-            })
-        if res["courbe"] is not None:
-            lignes_courbes += [{"systeme": nom, res["regle"]: v, "cout_total_5_tirages": c}
-                               for v, c in zip(res["valeurs"], res["courbe"])]
-
-    _ecrire_csv(dossier_sortie / "solutions_validation.csv", lignes)
-    for regle in ("seuil", "bonus"):
-        courbes = [l for l in lignes_courbes if regle in l]
-        if courbes:
-            _ecrire_csv(dossier_sortie / f"courbe_cout_{regle}.csv", courbes)
-
-    # Système au coût moyen le plus bas ; à égalité, le premier de SYSTEMES (le plus simple)
-    retenu = min(solutions, key=lambda n: solutions[n]["cout_moyen"])
-    res = solutions[retenu]
-    choix = {
-        "systeme": retenu,
-        "methode": res["methode"],
-        "ponderation": "balanced" if res["entrainement"] == "ponderee" else None,
-        "regle": res["regle"],
-        "parametre": res["parametre"],
-        "cout_moyen_validation": res["cout_moyen"],
-    }
-    with open(dossier_sortie / "choix_phase4.json", mode="w", encoding="utf-8") as f:
-        json.dump(choix, f, indent=2, ensure_ascii=False)
-
-    print(f"\nSystème au coût moyen le plus bas : {retenu} ({res['cout_moyen']:.0f} € en moyenne).")
-    print("À vérifier tirage par tirage avant de le figer dans config.RARES (phase 5).")
-    print(f"Fichiers écrits dans : {dossier_sortie}")
-    return choix
 
 
 ##########################################################
@@ -1073,21 +767,6 @@ def verifier_scenario_complet(rep_test, y_train, y_val, donnees_cache, graines):
     print("Scénario complet retrouvé à l'identique sur la validation, pour toutes les graines.")
 
 
-def intervalle_wilson(k, n, z=1.96):
-    """Intervalle de confiance à 95 % d'une proportion k / n (méthode de Wilson).
-
-    Plus fiable que « p ± 1,96 × écart-type » près de 0 ou de 100 %, où celui-ci
-    sort de [0, 1] ou devient trop étroit.
-    """
-    if n == 0:
-        return float("nan"), float("nan")
-    p = k / n
-    denominateur = 1 + z ** 2 / n
-    centre = (p + z ** 2 / (2 * n)) / denominateur
-    demi_largeur = z * np.sqrt(p * (1 - p) / n + z ** 2 / (4 * n ** 2)) / denominateur
-    return max(0.0, centre - demi_largeur), min(1.0, centre + demi_largeur)
-
-
 def mesurer_test(representations, rep_test, reglee, y_train, y_test, graines, figee):
     """Prédictions sur le test de chaque système figé, pour chaque tirage."""
     p1 = _reglage_partie1()
@@ -1126,85 +805,6 @@ def mesurer_test(representations, rep_test, reglee, y_train, y_test, graines, fi
     return predictions
 
 
-def ecrire_resultats_test(dossier_sortie, predictions, y_test, graines, figee):
-    """Résultats du test : tirage par tirage, type par type avec intervalle, erreurs sur l'inclusion."""
-    y_test = np.asarray(y_test)
-    noms_classes = list(tp.NEU_CLASSES)
-    idx_rare = config.RARES["classe_rare"]
-    seed_ref = graines[0]
-    n_images = len(y_test)
-
-    print(f"\n=== Phase 5 : test ({n_images} images, {int(np.sum(y_test == idx_rare))} inclusions), "
-          f"mesuré une seule fois ===")
-    print(f"Solutions figées en phase 4 : DL {figee['DL']} | Baseline {figee['Baseline']}")
-
-    # 1. Tirage par tirage : inclusions, fausses alertes, coût pour 100 tôles
-    lignes = []
-    for nom, *_ in SYSTEMES_TEST:
-        ms = []
-        for seed in graines:
-            m = calculer_metriques(y_test, predictions[nom][seed])
-            m["fausses_alertes"] = m["nb_predits_rares"] - m["vp"]
-            m["cout_100"] = m["cout"] * 100 / n_images
-            ms.append(m)
-            lignes.append({
-                "systeme": nom, "seed": seed,
-                "inclusions": m["vp"], "nb_inclusions": m["nb_vrais_rares"],
-                "fausses_alertes": m["fausses_alertes"],
-                "accuracy": round(m["accuracy"], 4),
-                "cout_total": m["cout"], "cout_pour_100_toles": round(m["cout_100"], 1),
-            })
-
-        inclusions = ", ".join(str(m["vp"]) for m in ms)
-        alertes = ", ".join(str(m["fausses_alertes"]) for m in ms)
-        accuracies = ", ".join(format(m["accuracy"], ".3f") for m in ms)
-        couts_100 = ", ".join(format(m["cout_100"], ".0f") for m in ms)
-        print(f"\n[{nom}]")
-        print(f"  inclusions reconnues : {inclusions} sur {ms[0]['nb_vrais_rares']}")
-        print(f"  fausses alertes      : {alertes}")
-        print(f"  accuracy             : {accuracies}")
-        print(f"  coût pour 100 tôles  : {couts_100} € "
-              f"(moyenne {np.mean([m['cout_100'] for m in ms]):.0f} €)")
-
-    _ecrire_csv(dossier_sortie / "test_resultats_par_tirage.csv", lignes)
-
-    # 2. Type par type, sur le tirage de référence, avec intervalle de Wilson à 95 %
-    print(f"\n--- Rappel type par type (tirage {seed_ref}), intervalle de confiance à 95 % ---")
-    lignes_types = []
-    for nom, *_ in SYSTEMES_TEST:
-        cm = confusion_matrix(y_test, predictions[nom][seed_ref], labels=range(len(noms_classes)))
-        morceaux = []
-        for k, classe in enumerate(noms_classes):
-            n, vp = int(cm[k].sum()), int(cm[k, k])
-            bas, haut = intervalle_wilson(vp, n)
-            lignes_types.append({"systeme": nom, "seed": seed_ref, "type": classe, "reconnues": vp,
-                                 "total": n, "rappel": round(vp / n, 4),
-                                 "ic95_bas": round(bas, 4), "ic95_haut": round(haut, 4)})
-            morceaux.append(f"{classe} {vp}/{n} [{bas:.0%}-{haut:.0%}]")
-        print(f"  {nom:24s} : " + " | ".join(morceaux))
-
-        # Matrice de confusion, et d'où viennent les erreurs sur l'inclusion
-        # Nom de fichier sans accent ni espace : « Baseline réglée + bonus » -> baseline_reglee_plus_bonus
-        slug = unicodedata.normalize("NFKD", nom.lower()).encode("ascii", "ignore").decode()
-        slug = slug.replace("+", "plus").replace(" ", "_").replace("__", "_")
-        chemin_cm = dossier_sortie / f"test_confusion_{slug}.csv"
-        with open(chemin_cm, mode="w", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            writer.writerow(["vrai\\predit"] + noms_classes)
-            for classe, ligne in zip(noms_classes, cm):
-                writer.writerow([classe] + ligne.tolist())
-
-        manquees = {noms_classes[j]: int(cm[idx_rare, j]) for j in range(len(noms_classes))
-                    if j != idx_rare and cm[idx_rare, j]}
-        alertes = {noms_classes[i]: int(cm[i, idx_rare]) for i in range(len(noms_classes))
-                   if i != idx_rare and cm[i, idx_rare]}
-        print(f"  {'':24s}   inclusions manquées prises pour : {manquees or 'aucune'} | "
-              f"fausses alertes venant de : {alertes or 'aucune'}")
-
-    _ecrire_csv(dossier_sortie / "test_rappel_par_type.csv", lignes_types)
-    print(f"\nFichiers écrits dans : {dossier_sortie} (test_*.csv)")
-
-
 def controler_configuration_test(figee):
     """Signale toute modification des solutions figées après une première mesure sur le test."""
     chemin = DOSSIER_CACHE / "rares_configuration_test.json"
@@ -1220,7 +820,7 @@ def controler_configuration_test(figee):
             print("Un choix modifié après avoir vu le test rend la mesure optimiste : à justifier.")
             print("!" * 70)
     else:
-        _ecrire_json(chemin, actuelle)
+        ecrire_json(chemin, actuelle)
 
 
 ##########################################################
@@ -1232,22 +832,18 @@ def controler_configuration_test(figee):
 RAPPORTS_COUTS = [2, 5, 10, 20]
 
 
-def analyser_sensibilite(dossier_sortie, scores, y_val, graines, figee):
+def analyser_sensibilite(scores, y_val, graines, figee):
     """Refait le choix du seuil du DL pour d'autres hypothèses de coût, sur la validation.
 
     Analyse seulement : la configuration figée n'est pas modifiée. On regarde si le seuil choisi
     et la recommandation changeraient, et ce que coûterait le seuil figé si les coûts réels
-    étaient différents de nos hypothèses.
+    étaient différents de nos hypothèses. Renvoie une ligne par rapport de coûts testé.
     """
     base = dict(config.COUTS)
     seuil_fige = figee["DL"]["seuil"]
     entrainement = "ponderee" if figee["DL"].get("ponderation") else "simple"
     scores_tirages = [scores[s][("DL", entrainement)] for s in graines]
     nb = len(graines)
-
-    print(f"\n=== Phase 6 : sensibilité aux hypothèses de coût (validation, {nb} tirages) ===")
-    print(f"Fausse alerte fixée à {base['fausse_alerte_rare']} € ; on fait varier le coût d'une inclusion "
-          f"manquée. Coûts moyens par tirage.")
 
     lignes = []
     for rapport in RAPPORTS_COUTS:
@@ -1274,65 +870,21 @@ def analyser_sensibilite(dossier_sortie, scores, y_val, graines, figee):
             "fausses_alertes_seuil_choisi": ", ".join(map(str, alertes)),
         }
         lignes.append(ligne)
-        print(f"  rapport {rapport:2d} (oubli {couts['rare_mal_identifie']:3d} €) : seuil théorique "
-              f"{ligne['seuil_theorique']:.2f}, seuil choisi {seuil:.2f} | coût sans seuil "
-              f"{ligne['cout_sans_seuil']:.0f} €, seuil figé {seuil_fige:g} : {ligne['cout_seuil_fige']:.0f} €, "
-              f"seuil choisi : {ligne['cout_seuil_choisi']:.0f} € | inclusions {ligne['inclusions_seuil_choisi']}, "
-              f"fausses alertes {ligne['fausses_alertes_seuil_choisi']}")
 
-    _ecrire_csv(dossier_sortie / "sensibilite_couts.csv", lignes)
+    return lignes
 
 
-def decomposer_erreurs(y_vrai, y_pred, classe_rare=config.RARES["classe_rare"]):
-    """Nombre d'erreurs de chaque sorte, dans les trois cas du modèle de coût."""
-    y_vrai, y_pred = np.asarray(y_vrai), np.asarray(y_pred)
-    rare_vrai, rare_predit = y_vrai == classe_rare, y_pred == classe_rare
-    return {
-        "inclusions_manquees": int(np.sum(rare_vrai & ~rare_predit)),
-        "fausses_alertes": int(np.sum(~rare_vrai & rare_predit)),
-        "confusions_courantes": int(np.sum(~rare_vrai & ~rare_predit & (y_vrai != y_pred))),
-    }
-
-
-def analyser_erreurs_test(dossier_sortie, predictions_test, y_test, graines):
-    """Décompose le coût de chaque système sur le test : combien d'erreurs de chaque sorte, à quel coût."""
-    couts = config.COUTS
-    prix = {"inclusions_manquees": couts["rare_mal_identifie"],
-            "fausses_alertes": couts["fausse_alerte_rare"],
-            "confusions_courantes": couts["confusion_courante"]}
-
-    print("\n=== Phase 6 : d'où vient le coût sur le test (étendue sur les tirages) ===")
-    lignes = []
-    for nom, *_ in SYSTEMES_TEST:
-        par_tirage = [decomposer_erreurs(y_test, predictions_test[nom][s]) for s in graines]
-        morceaux = []
-        for sorte, cout_unitaire in prix.items():
-            valeurs = [d[sorte] for d in par_tirage]
-            etendue = f"{min(valeurs)}" if min(valeurs) == max(valeurs) else f"{min(valeurs)} à {max(valeurs)}"
-            libelle = {"inclusions_manquees": "inclusions manquées", "fausses_alertes": "fausses alertes",
-                       "confusions_courantes": "confusions courantes"}[sorte]
-            morceaux.append(f"{libelle} {etendue} (× {cout_unitaire} €)")
-        print(f"  {nom:24s} : " + " | ".join(morceaux))
-        lignes += [{"systeme": nom, "seed": s, **d,
-                    **{f"cout_{sorte}": d[sorte] * c for sorte, c in prix.items()}}
-                   for s, d in zip(graines, par_tirage)]
-
-    _ecrire_csv(dossier_sortie / "test_decomposition_couts.csv", lignes)
-
-
-def figure_erreurs_inclusion(dossier_sortie, split_ref, representations, rep_test, predictions_test,
-                             seed_ref, figee):
-    """Images du test mal classées autour de l'inclusion, pour le rapport (tirage de référence).
+def erreurs_inclusion_test(split_ref, representations, rep_test, predictions_test, seed_ref, figee):
+    """Images du test mal classées autour de l'inclusion, sur le tirage de référence.
 
     - inclusions manquées par le DL sans seuil : celles que le seuil doit récupérer ;
     - erreurs restantes du DL avec seuil : fausses alertes et éventuelles inclusions manquées.
-    Chaque image porte la probabilité d'inclusion donnée par le modèle, à comparer au seuil.
+    Renvoie la liste des erreurs et la probabilité d'inclusion de chaque image du test,
+    à comparer au seuil.
     """
-    X_train, y_train, X_val, y_val, X_test, y_test, _ = split_ref
-    y_test = np.asarray(y_test)
+    y_test = np.asarray(split_ref[5])
     noms = list(tp.NEU_CLASSES)
     idx_rare = config.RARES["classe_rare"]
-    seuil = figee["DL"]["seuil"]
 
     r = representations[seed_ref]
     clf = entrainer_dl(r["e_train"], r["y_train"], figee["DL"].get("ponderation"))
@@ -1343,44 +895,10 @@ def figure_erreurs_inclusion(dossier_sortie, split_ref, representations, rep_tes
         pred = predictions_test[nom][seed_ref]
         for i in np.where((y_test != pred) & ((y_test == idx_rare) | (pred == idx_rare)))[0]:
             sorte = "inclusion manquée" if y_test[i] == idx_rare else "fausse alerte"
-            erreurs.append({"systeme": nom, "sorte": sorte, "index_test": int(i), "fichier": str(X_test[i]),
+            erreurs.append({"systeme": nom, "sorte": sorte, "index_test": int(i),
                             "vrai": noms[y_test[i]], "predit": noms[pred[i]],
                             "p_inclusion": round(float(p_inclusion[i]), 4)})
-
-    # Marge autour du seuil : à quel point les décisions sont serrées
-    p_vraies = p_inclusion[y_test == idx_rare]
-    p_autres = p_inclusion[y_test != idx_rare]
-    print(f"\n=== Phase 6 : erreurs sur l'inclusion (test, tirage {seed_ref}, seuil {seuil:g}) ===")
-    print(f"  probabilité d'inclusion des 100 vraies inclusions : minimum {p_vraies.min():.3f}, "
-          f"{int(np.sum(p_vraies < 0.5))} sous 0,5, {int(np.sum(p_vraies < 2 * seuil))} sous {2 * seuil:g}")
-    print(f"  autres types au-dessus du seuil : {int(np.sum(p_autres >= seuil))} ; "
-          f"au-dessus de {seuil / 2:g} : {int(np.sum(p_autres >= seuil / 2))}")
-    for e in erreurs:
-        print(f"  [{e['systeme']}] {e['sorte']} : vrai {e['vrai']}, prédit {e['predit']}, "
-              f"p(inclusion) = {e['p_inclusion']:.3f}")
-
-    if not erreurs:
-        print("  Aucune erreur autour de l'inclusion sur ce tirage.")
-        return
-    _ecrire_csv(dossier_sortie / "test_erreurs_inclusion.csv", erreurs)
-
-    # Planche d'images : une vignette par erreur, titrée par le système, le vrai type, le type prédit
-    _, _, ds_test = preparer_datasets(X_train, y_train, X_val, y_val, X_test, y_test)
-    nb_colonnes = min(5, len(erreurs))
-    nb_lignes = int(np.ceil(len(erreurs) / nb_colonnes))
-    fig, axes = plt.subplots(nb_lignes, nb_colonnes, figsize=(3 * nb_colonnes, 3.6 * nb_lignes),
-                             squeeze=False, layout="constrained")
-    for ax in axes.ravel():
-        ax.axis("off")
-    for ax, e in zip(axes.ravel(), erreurs):
-        ax.imshow(ds_test.image_brute(e["index_test"]).convert("L"), cmap="gray")
-        ax.set_title(f"{e['systeme']} : {e['sorte']}\n{e['vrai']} -> {e['predit']}\n"
-                     f"p(inclusion) = {e['p_inclusion']:.3f}", fontsize=8)
-    fig.suptitle(f"Erreurs autour de l'inclusion sur le test (tirage {seed_ref}, seuil {seuil:g})", fontsize=10)
-    chemin = dossier_sortie / "test_erreurs_inclusion.png"
-    fig.savefig(chemin, dpi=120)
-    plt.close(fig)
-    print(f"  Planche d'images : {chemin}")
+    return erreurs, p_inclusion
 
 
 ##########################################################
@@ -1483,62 +1001,12 @@ def _metriques_par_tirage(probas, y_vrai, graines, **options):
     return [calculer_metriques(y_vrai, decider(probas[s], **options)) for s in graines]
 
 
-def _etendue(valeurs, decimales=0):
-    """« moyenne (min à max) », ou la valeur seule si elle ne varie pas."""
-    moyenne, mini, maxi = np.mean(valeurs), min(valeurs), max(valeurs)
-    if mini == maxi:
-        return f"{mini:.{decimales}f}"
-    return f"{moyenne:.{decimales + 1}f} ({mini:.{decimales}f} à {maxi:.{decimales}f})"
-
-
-def ecrire_tableau_ecarts(dossier_sortie, nom_fichier, titre, lignes_methodes, nb_images):
-    """Tableau « aucune classe rare » contre « une classe rare », et l'écart, par méthode.
-
-    lignes_methodes : (méthode, métriques complet, métriques réduit, nom de la solution,
-    métriques réduit + solution), chaque liste de métriques ayant un élément par tirage.
-    L'écart est calculé tirage par tirage (même graine), puis résumé.
-    """
-    print(f"\n=== {titre} ===")
-    print("Inclusions reconnues et coût pour 100 tôles : aucune classe rare -> une classe rare (écart), "
-          "puis avec la solution")
-    lignes = []
-    for methode, complet, reduit, solution, avec_solution in lignes_methodes:
-        vp_c, vp_r = [m["vp"] for m in complet], [m["vp"] for m in reduit]
-        cout_c = [m["cout"] * 100 / nb_images for m in complet]
-        cout_r = [m["cout"] * 100 / nb_images for m in reduit]
-        ecart_vp = [r - c for c, r in zip(vp_c, vp_r)]
-        ecart_cout = [r - c for c, r in zip(cout_c, cout_r)]
-        vp_s = [m["vp"] for m in avec_solution]
-        cout_s = [m["cout"] * 100 / nb_images for m in avec_solution]
-        total = complet[0]["nb_vrais_rares"]
-
-        lignes.append({
-            "methode": methode,
-            "inclusions_sans_classe_rare": _etendue(vp_c),
-            "inclusions_une_classe_rare": _etendue(vp_r),
-            "ecart_inclusions": _etendue(ecart_vp),
-            "cout_100_sans_classe_rare": _etendue(cout_c),
-            "cout_100_une_classe_rare": _etendue(cout_r),
-            "ecart_cout_100": _etendue(ecart_cout),
-            "solution": solution,
-            "inclusions_avec_solution": _etendue(vp_s),
-            "cout_100_avec_solution": _etendue(cout_s),
-            "nb_inclusions": total,
-        })
-        print(f"  {methode:16s} | inclusions sur {total} : {_etendue(vp_c)} -> {_etendue(vp_r)} "
-              f"(écart {_etendue(ecart_vp)}) | coût : {_etendue(cout_c)} € -> {_etendue(cout_r)} € "
-              f"(écart {_etendue(ecart_cout)} €) | {solution} : {_etendue(vp_s)} inclusions, "
-              f"{_etendue(cout_s)} €")
-
-    _ecrire_csv(dossier_sortie / nom_fichier, lignes)
-
-
 def controler_seuils_autres_modeles(seuils):
     """Signale toute modification des seuils figés de CLIP et DINOv2 après leur mesure sur le test."""
     chemin = DOSSIER_CACHE / "rares_configuration_test_autres.json"
     actuelle = {"graines": list(config.RARES["graines"]), "seuils": seuils}
     if not chemin.exists():
-        _ecrire_json(chemin, actuelle)
+        ecrire_json(chemin, actuelle)
         return
     with open(chemin, encoding="utf-8") as f:
         premiere = json.load(f)
@@ -1576,19 +1044,8 @@ def executer_autres_modeles(dossier_sortie, split_ref, graines, donnees_cache, s
         reduit = _metriques_par_tirage({s: res["reduit"][s]["val"] for s in graines}, y_val, graines)
         avec_seuil = _metriques_par_tirage({s: res["reduit"][s]["val"] for s in graines}, y_val, graines,
                                            seuil=seuil)
-        alertes = [m["nb_predits_rares"] - m["vp"] for m in avec_seuil]
-        print(f"\n[{nom}] dimension {emb['e_train'].shape[1]}")
-        print(f"  inclusions sur 30, aucune classe rare : {', '.join(str(m['vp']) for m in complet)}")
-        print(f"  inclusions sur 30, une classe rare    : {', '.join(str(m['vp']) for m in reduit)}")
-        print(f"  avec le seuil choisi ({seuil:g})        : {', '.join(str(m['vp']) for m in avec_seuil)} "
-              f"inclusions, {', '.join(map(str, alertes))} fausses alertes, "
-              f"coût moyen {np.mean([m['cout'] for m in avec_seuil]):.0f} € par tirage")
-
-        if nom not in seuils_figes:
-            print(f"  -> Seuil choisi sur la validation : {seuil:g}. Le figer dans "
-                  f"config.RARES['seuils_autres_modeles'] avant de mesurer le test.")
-        elif abs(seuils_figes[nom] - seuil) > 1e-9:
-            print(f"  -> Attention : seuil figé ({seuils_figes[nom]:g}) différent du seuil choisi ({seuil:g}).")
+        afficher_autre_modele(nom, emb["e_train"].shape[1], complet, reduit, avec_seuil, seuil,
+                              seuils_figes.get(nom))
 
         resultats[nom] = {"res": res, "complet_val": complet, "reduit_val": reduit, "seuil_val": avec_seuil}
 
@@ -1661,6 +1118,7 @@ def executer(reentrainer=False, regler_baseline=False):
 
     Renvoie un dictionnaire résumant les fichiers produits.
     """
+    print("\n\n############### DETECTION DE DEFAUTS RARES (NEU-DET) #######################\n\n")
     graines = list(config.RARES["graines"])
     seed_ref = graines[0]
     parametres = _parametres_cache(graines)
@@ -1677,16 +1135,16 @@ def executer(reentrainer=False, regler_baseline=False):
     donnees_cache = None if reentrainer else _lire_cache(chemin_cache, parametres)
     if donnees_cache is None:
         donnees_cache = calculer_complet_vs_reduit(graines, split_ref, parametres)
-        _ecrire_json(chemin_cache, donnees_cache)
+        ecrire_json(chemin_cache, donnees_cache)
 
-    _ecrire_tableaux_et_matrices(dossier_sortie, donnees_cache, y_val, seed_ref)
+    ecrire_tableaux_et_matrices(dossier_sortie, donnees_cache, y_val, seed_ref)
 
     # Phase 3 : avec --regler, recherche en grille sur chaque tirage (environ 10 minutes) ;
     # sinon, réglages figés dans config.py (quelques secondes), comme la baseline de la partie 1.
     reglages_config = lire_reglages_baseline_reduite(graines)
     if regler_baseline:
         reglee = calculer_baseline_reglee(graines, split_ref, parametres)
-        _ecrire_json(DOSSIER_CACHE / "rares_baseline_reglee_grille.json", reglee)
+        ecrire_json(DOSSIER_CACHE / "rares_baseline_reglee_grille.json", reglee)
         signaler_reglages_differents(reglee, reglages_config)
     else:
         chemin_fixee = DOSSIER_CACHE / "rares_baseline_reduite.json"
@@ -1694,7 +1152,7 @@ def executer(reentrainer=False, regler_baseline=False):
         reglee = None if reentrainer else _lire_cache(chemin_fixee, parametres_fixee)
         if reglee is None:
             reglee = calculer_baseline_fixee(graines, split_ref, parametres_fixee, reglages_config)
-            _ecrire_json(chemin_fixee, reglee)
+            ecrire_json(chemin_fixee, reglee)
 
     ecrire_comparaison_baseline_reglee(dossier_sortie, donnees_cache, reglee)
 
@@ -1706,6 +1164,7 @@ def executer(reentrainer=False, regler_baseline=False):
     verifier_references(scores, y_val, donnees_cache, reglee)
     solutions = evaluer_solutions(scores, y_val, graines)
     choix = ecrire_solutions(dossier_sortie, solutions, graines)
+    figure_courbes_cout(dossier_sortie, solutions, len(graines))
 
     # Phase 5 : le test, avec les solutions figées dans config.py après la phase 4
     figee = lire_configuration_figee()
@@ -1717,10 +1176,12 @@ def executer(reentrainer=False, regler_baseline=False):
     ecrire_resultats_test(dossier_sortie, predictions_test, y_test, graines, figee)
 
     # Phase 6 : analyse seulement, la configuration figée ne change pas
-    analyser_sensibilite(dossier_sortie, scores, y_val, graines, figee)
+    ecrire_sensibilite(dossier_sortie, analyser_sensibilite(scores, y_val, graines, figee),
+                       len(graines), figee["DL"]["seuil"])
     analyser_erreurs_test(dossier_sortie, predictions_test, y_test, graines)
-    figure_erreurs_inclusion(dossier_sortie, split_ref, representations, rep_test, predictions_test,
-                             seed_ref, figee)
+    erreurs, p_inclusion = erreurs_inclusion_test(split_ref, representations, rep_test, predictions_test,
+                                                  seed_ref, figee)
+    figure_erreurs_inclusion(dossier_sortie, split_ref, erreurs, p_inclusion, seed_ref, figee["DL"]["seuil"])
 
     # Phase 7 : autres réseaux pré-entraînés, même protocole ; puis tableaux des écarts
     executer_autres_modeles(dossier_sortie, split_ref, graines, donnees_cache, solutions,
@@ -1731,6 +1192,7 @@ def executer(reentrainer=False, regler_baseline=False):
         "synthese": str(dossier_sortie / "synthese_multi_graines.csv"),
         "baseline_reglee": str(dossier_sortie / "baseline_reglee.csv"),
         "solutions": str(dossier_sortie / "solutions_validation.csv"),
+        "courbes_cout": str(dossier_sortie / "courbes_cout.png"),
         "choix_phase4": choix,
         "test": str(dossier_sortie / "test_resultats_par_tirage.csv"),
         "sensibilite": str(dossier_sortie / "sensibilite_couts.csv"),

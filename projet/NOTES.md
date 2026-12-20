@@ -4,12 +4,19 @@
 
 ### Partie inspection (NEU : détection & localisation de défauts sur une tôle en métal)
 
+#### Hypothèses
+
 1. **Seuil d'IoU fixe (`0.3`) :** Un opérateur inspecte chaque défaut détecté. On suppose que l'opérateur peut retrouver le défaut aisément si une boîte de détection (prédite par le système) est un peu décalée, et on partira de l'hypothèse qu'une erreur d'une demi-taille de plus est acceptable. Les boîtes annotées (vérité) ne sont déjà pas précises sur le dataset NEU, alors un IoU exigeant n'aurait pas de sens.
 
 2. **Evaluation des coûts pour déterminer le seuil de détection optimal :** Pour régler le seuil de détection (seuil de confiance minimal exigé pour décider qu'un défaut est vraiment détecté et donc lancer une alerte), on se base sur des coûts hypothétiques pour le coût d'une intervention d'un technicien pour vérifier la tôle, et pour le coût de laisser passer une tôle qui a des défauts non détectés. Chaque erreur est comptée au niveau où elle coûte réellement de l'argent. Nous avons tenté de simuler un système un minimum "réaliste" (même si imparfait) où :
     - Chaque **fausse alerte** (boîte prédite qui ne correspond à aucun vrai défaut) est comptabilisée : elle coûte du temps à un opérateur qui vérifie une zone saine / potentiellement écartée (perte inutile).
     - Un **défaut manqué (faux négatif)** est comptabilisé uniquement si AUCUN autre défaut n'a été déjà détecté sur cette même tôle (aucun vrai positif). On part du principe que dès qu'un défaut est détecté sur une tôle, elle est écartée et ne partira pas vers une chaîne d'assemblage/un client où le défaut posera problème, donc ses autres défauts ne coûtent plus rien. Plusieurs défauts manqués n'augmentent pas le coût de valider la tôle défectueuse, il est défini globalement sur l'action de la laisser passer, pas par défaut compté. 
     - Si une tôle n'a que des faux positifs et des défauts manqués, on suppose que le technicien ne vérifie que les zones faussement alertées, et laisse tout de même passer la tôle.
+
+
+#### Choix
+- Coût d'une tôle défectueuse validée/livrée fixé à 100€
+- Coût d'une tôle saine écartée ou revérifiée (fausse alerte) : 10€
 
 ### Partie défauts rares
 
@@ -67,8 +74,6 @@
 15. **Les ajouter sans tricher, alors que le test d'EfficientNet était déjà mesuré :** Leurs seuils ont été choisis sur la validation, puis figés dans `config.RARES` (0,08 pour CLIP, 0,01 pour DINOv2) avant de mesurer leur test. Le pipeline refuse d'ailleurs de mesurer leur test tant que le seuil n'est pas figé. Ils servent uniquement de comparaison : ils ne changent pas le système retenu.
 
 
-
-
 #### À retenir 
 
 - Sur le test, une classe rare coûte 4 à 6 inclusions sur 100 aux trois réseaux, 20 à la baseline.
@@ -78,18 +83,6 @@
   mal calibrées. C'est la principale fragilité sur des images de la ligne.
 - Recommandation : déployer sous conditions (pilote, vérification de chaque alerte, suivi des fausses
   alertes, ajout des inclusions confirmées).
-
-#### Reproduire
-
-    uv run python projet/run.py --parties rares               # environ 20 s avec projet/cache/
-    uv run python projet/run.py --parties rares --reentrainer # tout recalculer : environ 20 min (CPU)
-    uv run python projet/run.py --parties rares --regler      # + recherche en grille : environ 10 min
-
-Configuration : `config.RARES`. Sorties : `projet/sorties/rares/` (phase 2 : `synthese_multi_graines.csv` ;
-phase 3 : `baseline_reglee.csv` ; phase 4 : `solutions_validation.csv`, `courbe_cout_seuil.csv` ;
-test : `test_resultats_par_tirage.csv`, `test_rappel_par_type.csv` ; analyse : `sensibilite_couts.csv`,
-`test_erreurs_inclusion.png` ; écarts par réseau : `ecarts_classe_rare_validation.csv`,
-`ecarts_classe_rare_test.csv`).
 
 
 ### Partie pompes (SKAB : détection d'anomalies sur les capteurs d'une pompe)

@@ -2,10 +2,7 @@
 Configuration unique du projet Usine 4.0.
 
 Tous les choix fixés du pipeline sont ici : chemins, graine, découpages, hyperparamètres retenus et hypothèses
-de coût. 
-
-Un réglage qui change un résultat ne doit pas être écrit en dur ailleurs dans le code.
-Les valeurs marquées « À FIXER » restent à décider (sur la validation)
+de coût.
 """
 
 import sys

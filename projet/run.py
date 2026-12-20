@@ -43,7 +43,7 @@ def main():
     debut_total = time.time()
 
     for nom in args.parties:
-        print(f"\n===== {nom} =====")
+        print("\n" + ("=" * 100))
         debut = time.time()
 
         # Import tardif : lancer une partie ne charge pas les dépendances des autres
