@@ -155,11 +155,11 @@ Tous les choix sont faits sur la validation ; le test ne sert qu'une fois.
 Hypothèses et choix : [`projet/NOTES.md`](projet/NOTES.md), section « Partie pompes ».
 
 **Démarche** :
-1. **Données** : découpage par expérience (jamais au hasard), fenêtres de 12 s décalées de 4 s, normalisation calculée sur l'entraînement seul. L'entraînement ne contient que du fonctionnement normal.
+1. **Données** : découpage par expérience (jamais au hasard), fenêtres de 28 s décalées de 4 s, normalisation calculée sur l'entraînement seul. L'entraînement ne contient que du fonctionnement normal.
 2. **Modèles**, qui donnent tous deux comme score d'anomalie une erreur de reconstruction :
    - baseline : statistiques de chaque capteur sur la fenêtre, puis PCA, réglée en grille sur la validation ;
    - DL : autoencodeur dense (256, 64, 16, 64, 256) entraîné sur 150 époques.
-3. **Seuil d'alerte** choisi par méthode en minimisant le coût sur la validation (panne manquée : 10 000 €, fausse alerte : 200 € par déplacement). Les repères « jamais d'alerte » et « toujours en alerte » servent de comparaison.
+3. **Seuil d'alerte** choisi par méthode en minimisant le coût sur la validation (panne manquée : 5 000 €, fausse alerte : 300 € par déplacement). Les repères « jamais d'alerte » et « toujours en alerte » servent de comparaison.
 4. **Test** une seule fois : coût, pannes manquées, fausses alertes et délai de détection, expérience par expérience.
 
 **Sorties** dans `projet/sorties/pompes/` :
