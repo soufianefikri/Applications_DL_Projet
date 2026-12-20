@@ -104,13 +104,13 @@ RARES = {
         1: {"taille": 128, "pixels_par_cellule": 32, "C": 10, "gamma": 0.001},
         2: {"taille": 128, "pixels_par_cellule": 32, "C": 10, "gamma": 0.001},
         3: {"taille": 128, "pixels_par_cellule": 32, "C": 10, "gamma": 0.001},
-        4: {"taille": 128, "pixels_par_cellule": 32, "C": 10, "gamma": "scale"},
+        4: {"taille": 128, "pixels_par_cellule": 32, "C": 10, "gamma": 0.001},
     },
-    # Configuration figée à la phase 4 (validation) : ne plus modifier après la mesure sur le test
-    "solution_dl": {"ponderation": None, "seuil": 0.04},
-    "solution_baseline": {"ponderation": None, "bonus": 0.5},
+    # Configuration figée à la phase 4 (validation, découpage commun) : ne plus modifier après le test
+    "solution_dl": {"ponderation": None, "seuil": 0.03},
+    "solution_baseline": {"ponderation": None, "bonus": 0.7},
     # Phase 7 : seuils choisis sur la validation (coût minimal), figés avant la mesure du test
-    "seuils_autres_modeles": {"CLIP": 0.08, "DINOv2": 0.01},
+    "seuils_autres_modeles": {"CLIP": 0.05, "DINOv2": 0.16},
 }
 
 ##########################################
