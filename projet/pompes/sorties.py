@@ -92,10 +92,10 @@ def euros(valeur, _=None) -> str:
 def figure_cout_seuil(choix: dict, references: dict):
     """
     Coût total sur la validation en fonction du seuil, une case par méthode (les échelles de score diffèrent).
-    Le point rouge est le seuil retenu, avec son coût écrit ; les traits gris pointillés sont les deux repères
-    sans modèle (jamais d'alerte, toujours en alerte). L'axe des seuils est zoomé autour du seuil retenu.
+    Le point rouge est le seuil retenu ; les traits gris pointillés sont les deux repères
+    sans modèle (jamais d'alerte, toujours en alerte). Le résumé du seuil est affiché sous le graphe.
     """
-    fig, axes = plt.subplots(1, len(choix), figsize=(8 * len(choix), 5.5), squeeze=False)
+    fig, axes = plt.subplots(1, len(choix), figsize=(8 * len(choix), 6.8), squeeze=False)
     haut = 1.12 * max(r["cout"] for r in references.values())
 
     for ax, (nom, c) in zip(axes[0], choix.items()):
@@ -106,29 +106,55 @@ def figure_cout_seuil(choix: dict, references: dict):
         # repères : ce que coûterait un système sans modèle
         for nom_ref, r in references.items():
             ax.axhline(r["cout"], color="gray", linestyle=":", linewidth=1.5)
-            ax.text(0.99, r["cout"], f"{nom_ref} : {euros(r['cout'])}", transform=ax.get_yaxis_transform(),
-                    ha="right", va="bottom", fontsize=10, color="dimgray")
+            ax.text(
+                0.99,
+                r["cout"],
+                f"{nom_ref} : {euros(r['cout'])}",
+                transform=ax.get_yaxis_transform(),
+                ha="right",
+                va="bottom",
+                fontsize=10,
+                color="dimgray",
+                clip_on=True,
+            )
 
-        # seuil retenu et son coût
+        # seuil retenu (point rouge uniquement sur la courbe)
         ax.plot(c["seuil"], c["cout"], "o", color="tab:red", markersize=10, zorder=5)
-        ax.annotate(f"Seuil retenu : {c['seuil']:.3g}\nCoût : {euros(c['cout'])}\n"
-                    f"{c['pannes_manquees']} pannes manquées, {c['fausses_alertes']} fausses alertes",
-                    xy=(c["seuil"], c["cout"]), xytext=(0.04, 0.60), textcoords="axes fraction",
-                    fontsize=11, fontweight="bold", color="tab:red", va="top",
-                    bbox={"boxstyle": "round", "facecolor": "white", "edgecolor": "tab:red"},
-                    arrowprops={"arrowstyle": "->", "color": "tab:red", "linewidth": 1.5})
 
         ax.set_xscale("log")
-        ax.set_xlim(c["seuil"] / 10, c["seuil"] * 10)  # zoom : la zone utile est autour du seuil retenu
+        ax.set_xlim(c["seuil"] / 10, c["seuil"] * 10)
         ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f"{v:g}"))
         ax.set_ylim(0, haut)
         ax.yaxis.set_major_formatter(plt.FuncFormatter(euros))
         ax.grid(alpha=0.3)
         ax.set_title(f"{nom} : coût selon le seuil (validation)", fontsize=13)
-        ax.set_xlabel("seuil d'alerte (échelle log)\nbas : on alerte souvent    |    haut : on alerte rarement", fontsize=10)
+        ax.set_xlabel(
+            "seuil d'alerte (échelle log)\nbas : on alerte souvent    |    haut : on alerte rarement",
+            fontsize=10,
+            labelpad=8,
+        )
         ax.set_ylabel("coût total sur la validation")
+
+        # encadré résumé sous le graphe (hors zone de tracé)
+        texte_bas = (
+            f"Seuil retenu : {c['seuil']:.3g}  |  Coût : {euros(c['cout'])}\n"
+            f"{c['pannes_manquees']} pannes manquées, {c['fausses_alertes']} fausses alertes"
+        )
+        ax.text(
+            0.5,
+            -0.24,
+            texte_bas,
+            transform=ax.transAxes,
+            ha="center",
+            va="top",
+            fontsize=10.5,
+            fontweight="bold",
+            color="tab:red",
+            bbox={"boxstyle": "round,pad=0.45", "facecolor": "white", "edgecolor": "tab:red"},
+        )
+
     fig.tight_layout()
-   
+    fig.subplots_adjust(bottom=0.24)
     save_fig(fig, SORTIES / "validation_cout_seuil.png")
 
 
