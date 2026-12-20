@@ -24,7 +24,7 @@
 
 1. **Le défaut étudié est l'inclusion :** Il fallait choisir un seul type de défaut à rendre rare, et nous l'avons fait sur la validation, sans regarder le test. Une inclusion, c'est un corps étranger (oxyde, laitier) resté emprisonné dans le métal. Sur une ligne bien réglée avec une coulée propre, on peut raisonnablement supposer que c'est un défaut rare. C'est pourtant l'un des plus graves : il fragilise la tôle et peut la faire fissurer chez le client, et sa cause se trouve en amont, dans la coulée. Enfin, c'était déjà le type le plus fragile de notre système : en validation, c'est le seul sur lequel le modèle de deep learning de la partie 1 se trompait encore. Si la rareté devait faire mal quelque part, c'était là.
 
-2. **On ne réduit que l'entraînement :** On garde 15 inclusions sur 60 dans l'entraînement, et on ne touche ni à la validation ni au test. Si on réduisait aussi ces deux jeux, on n'aurait plus assez d'inclusions pour mesurer ce que le système vaut sur ce défaut. Tout le projet utilise le même découpage (`tp.decoupage_neu()`).
+2. **On ne réduit que l'entraînement :** On garde 15 inclusions sur 60 dans l'entraînement, et on ne touche ni à la validation ni au test. Si on réduisait aussi ces deux jeux, on n'aurait plus assez d'inclusions pour mesurer ce que le système vaut sur ce défaut. Tout le projet utilise le même découpage (`tp.decoupage_neu()`). Comme ce découpage dépend de l'organisation des fichiers sur le disque, toute l'équipe utilise la même installation de NEU-DET (voir README).
 
 3. **Le résultat dépend des 15 images tirées :** En production, les 15 premières inclusions rencontrées ne seront pas forcément représentatives. Plutôt que de cacher cette variabilité derrière un seul tirage, on répète l'expérience sur 5 tirages (graines 0 à 4, la graine 0 servant de référence pour les tableaux). Pour le modèle de deep learning, la graine change aussi l'augmentation des images : on ne peut donc pas séparer l'effet du tirage de celui de l'augmentation.
 
@@ -65,25 +65,25 @@
 
 11. **Choisir le seuil en minimisant le coût :** Le seuil est celui qui coûte le moins sur la validation, avec une seule valeur pour les 5 tirages, puisque c'est elle qu'on figera. Quand plusieurs seuils donnent le même coût, on prend celui du milieu, moins sensible au hasard. Et si le meilleur seuil tombe au bord de la grille, on élargit la grille avant de conclure.
 
-12. **Fixer la règle de décision avant de voir le test :** On garde le système le moins cher en moyenne, en vérifiant tirage par tirage ; à une image près, on préfère le plus simple. C'est ce qui nous a fait retenir **EfficientNet + seuil 0,04** : la pondération n'apportait plus rien une fois le seuil réglé. Pour la comparaison, la référence est mesurée avec sa meilleure solution, le bonus de 0,5.
+12. **Fixer la règle de décision avant de voir le test :** On garde le système le moins cher en moyenne, en vérifiant tirage par tirage ; à une image près, on préfère le plus simple. C'est ce qui nous a fait retenir **EfficientNet + seuil 0,03** : la pondération ne changeait rien, ni pour le réseau ni pour la référence. Pour la comparaison, la référence est mesurée avec sa meilleure solution, le bonus de 0,7.
 
 13. **Comparer avec deux autres réseaux, CLIP et DINOv2 :** On voulait savoir si la résistance à la rareté venait du deep learning en général ou d'EfficientNet en particulier. CLIP a appris sur 400 millions de paires image-texte, DINOv2 sans aucune étiquette. Les deux sont utilisés comme EfficientNet : gelés, suivis de la même régression logistique.
 
 14. **Pas d'augmentation pour ces deux réseaux :** Chaque image n'a qu'une seule représentation, calculée une fois pour toutes. Entre deux tirages, seules les 15 inclusions changent. C'est une différence avec EfficientNet, qui garde l'augmentation de la partie 1, et il faut l'avoir en tête en lisant les résultats.
 
-15. **Les ajouter sans tricher, alors que le test d'EfficientNet était déjà mesuré :** Leurs seuils ont été choisis sur la validation, puis figés dans `config.RARES` (0,08 pour CLIP, 0,01 pour DINOv2) avant de mesurer leur test. Le pipeline refuse d'ailleurs de mesurer leur test tant que le seuil n'est pas figé. Ils servent uniquement de comparaison : ils ne changent pas le système retenu.
+15. **Les ajouter sans tricher, alors que le test d'EfficientNet était déjà mesuré :** Leurs seuils ont été choisis sur la validation, puis figés dans `config.RARES` (0,05 pour CLIP, 0,16 pour DINOv2) avant de mesurer leur test. Le pipeline refuse d'ailleurs de mesurer leur test tant que le seuil n'est pas figé. Ils servent uniquement de comparaison : ils ne changent pas le système retenu.
 
 
 #### À retenir 
 
-- Sur le test, une classe rare coûte 4 à 6 inclusions sur 100 aux trois réseaux, 20 à la baseline.
-- EfficientNet + seuil 0,04 reconnaît 100 inclusions sur 100 sur les 5 tirages, pour 2 à 5 fausses
-  alertes sur 500 tôles, quel que soit le rapport de coûts entre 2 et 20.
+- Sur le test, une classe rare coûte en moyenne 4 à 7 inclusions sur 100 aux trois réseaux, 16 à la baseline.
+- EfficientNet + seuil 0,03 reconnaît 99 à 100 inclusions sur 100 selon le tirage, pour 8 à 11 fausses
+  alertes sur 500 tôles (34 € pour 100 tôles, contre 107 € sans seuil). Le seuil reste rentable pour un
+  rapport de coûts entre 2 et 20, mais sa meilleure valeur en dépend (0,01 au-delà de 10).
 - Le seuil est bien plus bas que la valeur théorique 20 / 115 ≈ 0,17 : les probabilités du modèle sont
   mal calibrées. C'est la principale fragilité sur des images de la ligne.
 - Recommandation : déployer sous conditions (pilote, vérification de chaque alerte, suivi des fausses
   alertes, ajout des inclusions confirmées).
-
 
 ### Partie pompes (SKAB : détection d'anomalies sur les capteurs d'une pompe)
 
