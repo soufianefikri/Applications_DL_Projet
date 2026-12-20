@@ -121,9 +121,9 @@ RARES = {
 ##########################################
 
 POMPES = {
-    "taille_fenetre": 32, # secondes par fenêtre
+    "taille_fenetre": 12, # secondes par fenêtre
     "pas": 4, # décalage entre deux fenêtres
-    "epoques_ae": 30, # epochs d'entraînement de l'autoencodeur
+    "epoques_ae": 150, # epochs d'entraînement de l'autoencodeur
     "ae_latent": 16, # taille de la couche la plus étroite de l'autoencodeur
 
     # Découpage par expérience (jamais au hasard) :
@@ -137,7 +137,7 @@ POMPES = {
 
     # Les alertes proches comptent pour un seul déplacement du technicien : on ne va compter pour
     # moins ce nombre de secondes après le dernier déplacement
-    "refractaire_alerte": 90,
+    "refractaire_alerte": 60,
 
     # baseline retenue sur la validation
     "baseline_composantes": 2, # dimensions gardées par la PCA
