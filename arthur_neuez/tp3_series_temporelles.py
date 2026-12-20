@@ -237,8 +237,8 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    1. On peut voir une baisse de T de l'huile au niveau de l'hiver avec la plus grosse baisse autour de decembre/février, en 2017 et 2018, et une remontée au fil du printemps/été avec un pic vers août
-    2. Si par période on entend une journée, alors oui on a à peu près le même niveau de température.
+    > 1. On peut voir un cycle journalier : on a l'huile plus froide entre 5 et 6 h (environ −1 °C) et plus chaude vers 15 à 16 h (environ +1,5 °C), en phase avec la charge. On a aussi un cycle saisonnier : minimum en hiver, remontée au printemps, pic en été. Tendance de long terme : les pics d'été baissent d'une année à l'autre
+    > 2. Non : la fin de période est plus basse que le début. Un modèle entraîné sur le début voit en test des niveaux qu'il n'a jamais vus
     """)
     return
 
@@ -306,7 +306,7 @@ def _():
 
     def creer_fenetres(serie, taille_entree, horizon):
         """Série 1D -> X (N, taille_entree), Y (N, horizon)."""
-    
+
         tranches = sliding_window_view(serie, taille_entree + horizon) # tranches de 6
         X, Y = tranches[:, :taille_entree], tranches[:, taille_entree:]
 
@@ -456,7 +456,7 @@ def _(mo):
 @app.cell
 def _(mo):
     mo.md(r"""
-    **Votre réponse :** Non, la naïve est ici meilleure que la saisonnière. Non, je pensais que la saisonnière aurait fait mieux. Une explication est peut-être que le changement jour par jour fluctue trop dans ce cas d'étude.
+    **Votre réponse :** Non, la naïve est ici meilleure que la saisonnière. Non, je pensais que la saisonnière aurait fait mieux. Une explication est peut-être que le changement jour par jour fluctue trop dans ce cas d'étude : recopier hier à la même heure reprend le bon cycle mais avec le niveau d'hier, et cette erreur de niveau dépasse le gain du cycle.
     """)
     return
 
@@ -932,16 +932,16 @@ def _(torch):
         except (StopIteration, AttributeError):
             # Si le modèle n'a pas de paramètres, on utilise le CPU par défaut
             device = torch.device("cpu")
-            
-        X_tensor = torch.tensor(X, dtype=torch.float32, device=device)
         
+        X_tensor = torch.tensor(X, dtype=torch.float32, device=device)
+    
         with torch.no_grad():
             reconstruction = modele(X_tensor)
             # Calcul de l'EQM par fenêtre (moyenne sur le temps et les canaux -> dimensions 1 et 2)
             mse = ((X_tensor - reconstruction) ** 2).mean(dim=[1, 2])
-        
-        return mse.cpu().numpy()
     
+        return mse.cpu().numpy()
+
 
     return (erreur_reconstruction,)
 
@@ -1207,9 +1207,9 @@ def _(mo):
     | Modèle retenu et pourquoi | régression linéaire (Ridge), C'est le meilleur score, le plus efficace pour un coût nul | Autoencodeur convolutif (Deep Learning) : surpasse nettement les méthodes classiques (meilleur AP) en capturant les dynamiques temporelles multivariées. |
     | Métrique principale et score obtenu | Erreur Absolue Moyenne (MAE). Ridge : $1.146\ \text{°C}$• TCN normalisé : $1.175\ \text{°C}$ | Précision Moyenne (AP - Average Precision). Autoencodeur : $0.557$ (vs $0.445$ pour la PCA) |
     | Seuil ou réglage retenu, justification métier | Pas de seuil binaire (prévision continue sur 24 pas à partir de 96 heures d'historique) | Fixé sur la période de validation par centile des scores, arbitré par le coût métier (par exemple on avait dit que si un déplacement coutait 50x plus, on devait baisser le seuil). |
-    | Coût (entraînement, inférence, matériel) | Pour régression linéaire : $< 0.01\text{ s}$ d'entraînement, pour seulement 2 328 paramètres. TCN : ~143 s sur CPU pour 28 920 paramètres. | Environ 30 secondes d'entraînement (30 époques), inférence rapide par reconstruction de fenêtres de 48 pas. |
+    | Coût (entraînement, inférence, matériel) | Pour régression linéaire : presque $0\text{ s}$ d'entraînement, pour seulement 2 328 paramètres. TCN : ~143 s sur CPU pour 28 920 paramètres. | Environ 30 secondes d'entraînement (30 époques), inférence rapide par reconstruction de fenêtres de 48 pas. |
     | Principaux cas d'échec | Dérive de tendance à long terme non capturée (nécessite impérativement une normalisation par fenêtre pour se focaliser sur la forme). | Le bruit anormal ou les dérives très lentes et progressives qui se confondent avec la variabilité normale de la charge. |
-    | Le deep learning est-il justifié ici ? | Non pour la prévision pure : la régression linéaire Ridge fait aussi bien (voire mieux) pour un coût infinitésimal. Le prétraitement (normalisation par fenêtre) pèse plus que l'architecture. | Oui pour la détection d'anomalies : l'autoencodeur bat nettement la PCA et l'Isolation Forest sur des données multivariées complexes. |
+    | Le deep learning est-il justifié ici ? | Non pour la prévision pure : la régression linéaire Ridge fait aussi bien (voire mieux) pour un coût infinitésimal. Le prétraitement (normalisation par fenêtre) pèse plus que l'architecture. | Oui pour la détection d'anomalies : l'autoencodeur bat nettement la PCA et l'Isolation Forest sur des données multivariées complexes. Évalué sur 12 anomalies injectées et un seul entraînement : à confirmer sur de vraies anomalies |
     | Déployable en l'état ? Sinon, que manque-t-il ? | Oui, moyennant une automatisation de l'ingestion des flux de données continus. | Partiellement : attention à la dérive des distributions entre la validation et le test. Il manque un mécanisme de réajustement périodique du seuil en production. |
     """)
     return
@@ -1233,7 +1233,9 @@ def _(mo):
     classique a-t-elle fait jeu égal ou mieux ? Proposez une règle pratique pour décider, au début d'un
     projet, s'il faut investir dans un réseau de neurones.
 
-    Le deep learning est surtout utile dans les cas les plus complexes
+    Le deep learning a nettement gagné sur les images (TD 1, on est passé de 15 % en validation avec HOG + SVM à plus de 90 % avec EfficientNet) et sur la détection d'anomalies multivariées (TD 3 : AP 0,557 contre 0,445 pour la PCA). [TD 2 : une phrase avec vos chiffres.] La méthode classique a fait mieux sur la prévision de température : Ridge (1,146 °C, 0,04 s) bat TCN, PatchTST et LSTM (1,175 à 1,199 °C).
+
+    En général : toujours commencer par une baseline classique bien réglée, puis investir dans un réseau seulement si les données sont non structurées (images, texte) ou si l'écart mesuré dépasse l'incertitude peuvent justifier le coût d'entraînement, de maintenance et de données.
     """)
     return
 

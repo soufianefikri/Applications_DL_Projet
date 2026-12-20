@@ -296,7 +296,7 @@ def choisir_action(q_valeurs, epsilon, rng):
     """Politique epsilon-gloutonne. Renvoie le numéro (int) de l'action choisie."""
 
     if (rng.integers(100)+1)/100 <= epsilon:
-        return rng.integers(2)
+        return int(rng.integers(2))
 
     return int(q_valeurs[0]<q_valeurs[1])
 

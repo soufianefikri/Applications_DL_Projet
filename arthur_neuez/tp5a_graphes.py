@@ -267,7 +267,7 @@ def _(np):
 
         d_sqrt = np.sqrt(d)
         A_hat = A_t / (d_sqrt[:, None] * d_sqrt[None, :])
-    
+
         return A_hat
 
     return (normaliser_adjacence,)
@@ -526,7 +526,7 @@ def _(np):
     from sklearn.metrics.pairwise import cosine_similarity
     def recommander(embeddings, noeud, k, deja_lies):
         """Indices des k nœuds les plus similaires à `noeud`, hors lui-même et hors `deja_lies`."""
-    
+
         emb = np.asarray(embeddings, dtype=float)
         n_noeuds = emb.shape[0]
 
@@ -534,7 +534,7 @@ def _(np):
 
         exclus = set(deja_lies)
         exclus.add(noeud)
-    
+
         for idx in exclus:
             similarites[idx] = -np.inf
 
@@ -607,18 +607,16 @@ def _(mo):
     mo.md(r"""
     **Votre réponse :**
 
-    1. Votre pronostic était-il le bon ? Quel embedding gagne, et a-t-il demandé un entraînement ? Oui, c'est la méthode avec mots propagés deux fois, sans apprentissage. Zéro entrainement n'a été nécessaire.
+    > 1. Votre pronostic était-il le bon ? Quel embedding gagne, et a-t-il demandé un entraînement ? Oui, c'est la méthode avec mots propagés deux fois, sans apprentissage. Zéro entrainement n'a été nécessaire.
 
-    2. Le GCN est le meilleur modèle pour classer les thèmes. Pourquoi sa couche cachée est-elle si mal placée
+    > 2. Le GCN est le meilleur modèle pour classer les thèmes. Pourquoi sa couche cachée est-elle si mal placée
        ici ? Indice : de quelle information a-t-on besoin pour distinguer 7 thèmes, et de quelle information
        pour distinguer deux articles du même thème ?
        L'entraînement supervisé sur les 7 thèmes pousse la couche cachée à compresser et regrouper tous les articles d'un même thème dans une zone très similaire (et à séparer surtout les 7 classes), tout en réduisant la dimension à 64. Pour distinguer 7 thèmes, il suffit d'une info globale de catégorie (et d'ignorer les nuances fines à l'intérieur d'une même classe), alors que pour distinguer deux articles du même thème, il faut des détails fins, mais qui du coup ont été écrasés ou trop lissés par l'objectif de classification de thèmes et la dimension réduite
 
-    3. Transposez à un site de commerce en ligne : que seraient les nœuds, les arêtes, les caractéristiques, et
+    > 3. Transposez à un site de commerce en ligne : que seraient les nœuds, les arêtes, les caractéristiques, et
        qu'est-ce qu'une « citation cachée » ?
         Avec un site de commerce, les noeuds seraient les articles, les arrêtes, les produits proposés quand on en regarde un (par exemple "souvent acheté en lot avec ..."), les caractéristiques seraient : titre, description textuelle, marque, catégorie, prix, caractéristiques techniques. Une citation cachée serait un produit pas encore accessible, ou alors non référencé par d'autres produits.
-
-    ...
     """)
     return
 

@@ -821,7 +821,7 @@ def _(torch):
         # Si tout le backbone est gelé, il n'aura rien 
         if backbone_params:
             param_groups.append({"params": backbone_params, "lr": lr_backbone})
-    
+
         # 4. Instancier l'optimiseur AdamW avec le weight_decay demandé
         return torch.optim.AdamW(param_groups, weight_decay=1e-4)
 
@@ -1034,7 +1034,7 @@ def _(mo):
 
     > À résolution égale, dégeler des étages vaut son coût. La tête seule donne 74,3 % en 82 s,
     contre 85,7 % avec 4 étages dégelés en 228 s : environ 11 points de plus pour un temps multiplié par presque 3. Avec
-    555 images, l'incertitude est d'environ +- 3 à 4 points. Les grands écarts la dépassent (0 étage contre 3 ou 4 étages), mais pas les petits : 0 contre 1 étage (+0,8 point), ou 3 contre 4 époques (+- 1 point).
+    370 images, l'incertitude est d'environ +- 3 à 4 points. Les grands écarts la dépassent (0 étage contre 3 ou 4 étages), mais pas les petits : 0 contre 1 étage (+0,8 point), ou 3 contre 4 époques (+- 1 point).
     Par rapport à l'étape 4, le fine-tuning à 160 px (85,7 %) reste en dessous d'EfficientNet-B0 + régression logistique
     (94,6 %). L'écart vient sans doute de la résolution (224 px à l'étape 4) et du peu d'époques.
     > Au final sur CPU, on retient que 4 étages dégelés, 3 époques, LR tête 1e-3 et LR backbone 3e-4 donne le meilleur score de validation dans un temps raisonnable
@@ -1220,7 +1220,7 @@ def _():
             activations = sortie
             # Enregistrer le hook sur la sortie pour capturer le gradient lors du backward
             sortie.register_hook(backward_hook)
-    
+
         def backward_hook(grad):
             nonlocal gradients
             gradients = grad
@@ -1234,7 +1234,7 @@ def _():
         # Si aucune classe n'est spécifiée, on prend celle qui a le score le plus élevé
         if classe is None:
             classe = sorties.argmax(dim=1).item()
-    
+
         # Isoler le score de la classe cible
         score_cible = sorties[0, classe]
 
@@ -1397,7 +1397,7 @@ def _(mo):
     qui somment toujours à 100 % sur les 37 races, permettent-elles de le détecter ? En service, qu'est-ce qui
     différera des images de test (photos d'utilisateurs, appareils, cadrage) ?
 
-    Sur Yoda par exemple le meilleur guess est à 16%, on ne peut donc pas en conclure grand chose. En service, les photos ne seront surement pas du même format, de même qualité, et peut-être pas le seul sujet de la photo
+    Sur Yoda par exemple le meilleur guess est à 16%, on ne peut donc pas en conclure grand chose. En service, les photos ne seront surement pas du même format, de même qualité, et peut-être pas le seul sujet de la photo. Il faudrait une classe "autre" ou un détecteur hors-distribution. En service, les photos seront différentes par le cadrage, la lumière, l'appareil, la présence de plusieurs animaux de d'autres races.
     """)
     return
 
