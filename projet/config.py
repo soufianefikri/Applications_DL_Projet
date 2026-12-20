@@ -118,9 +118,9 @@ RARES = {
 ##########################################
 
 POMPES = {
-    "taille_fenetre": 12, # secondes par fenêtre
+    "taille_fenetre": 28, # secondes par fenêtre
     "pas": 4, # décalage entre deux fenêtres
-    "epoques_ae": 150, # epochs d'entraînement de l'autoencodeur
+    "epoques_ae": 200, # epochs d'entraînement de l'autoencodeur
     "ae_latent": 16, # taille de la couche la plus étroite de l'autoencodeur
 
     # Découpage par expérience (jamais au hasard) :
@@ -151,11 +151,11 @@ COUTS = {
     "fausse_alerte_tole": 10, # tôle saine écartée ou revérifiée
 
     # Défauts rares
-    "rare_mal_identifie" : 95, #inclusion prédite comme un autre type
-    "fausse_alerte_rare" :20, # autre type prédit comme inclusion
-    "confusion_courante":5, # confusion entre deux types courants
+    "rare_mal_identifie" : 95, # inclusion prédite comme un autre type
+    "fausse_alerte_rare" : 20, # autre type prédit comme inclusion
+    "confusion_courante": 5, # confusion entre deux types courants
 
     # Pompes (valeurs explorées dans la brique 3)
-    "panne_pompe_manquee": 10_000, # anomalie manquée sur la pombe (panne)
-    "fausse_alerte_pompe": 200, # déplacement d'un technicien
+    "panne_pompe_manquee": 5000, # anomalie manquée sur la pompe (panne)
+    "fausse_alerte_pompe": 300, # déplacement d'un technicien
 }
